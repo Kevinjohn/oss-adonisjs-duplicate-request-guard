@@ -121,6 +121,10 @@ async function boot(
   await mkdir(join(root, 'database/migrations'), { recursive: true })
   await mkdir(join(root, 'start'))
   await writeFile(
+    join(root, 'start/kernel.ts'),
+    "import server from '@adonisjs/core/services/server'\nserver.use([() => import('@adonisjs/core/bodyparser_middleware')])\n"
+  )
+  await writeFile(
     join(root, 'start/env.ts'),
     `import { Env } from '@adonisjs/core/env'\nexport default await Env.create(new URL('../', import.meta.url), {})\n`
   )
