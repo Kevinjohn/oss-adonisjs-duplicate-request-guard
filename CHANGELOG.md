@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+
+- Cap canonical JSON serialization recursion depth at 32 levels so deeply nested payloads and
+  results throw `E_INVALID_COMMAND_VALUE` / `E_INVALID_COMMAND_RESULT` instead of overflowing the
+  call stack.
+- Guard `WriterRegistry.#release` against missing file entries on redundant disconnect events.
+
+### Changed
+
+- Align the isolated release consumer fixture (`tests/fixtures/release_consumer`) with
+  `@adonisjs/tsconfig/tsconfig.app.json`.
+- Clarify `E_DUPLICATE_REQUEST_IN_PROGRESS` wording in `README.md` to match the implementation.
+- Add standard README badges, pre-release notice, and community health files (`SECURITY.md`,
+  `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue templates, PR template, and `FUNDING.yml`).
+
 ## 0.4.0 - 2026-11-29
 
 ### Breaking changes

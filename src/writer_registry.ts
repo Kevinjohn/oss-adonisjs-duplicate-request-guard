@@ -39,9 +39,8 @@ export class WriterRegistry {
 
   /** Forgets a closed connection, and its file once no open connection uses it. */
   #release(file: string, connection: LucidConnection) {
-    // Lucid unsets `client` and emits 'disconnect' in one synchronous step, so the lazy sweep has not
-    // removed this connection yet: its set, and so the key, are still here.
-    const writers = this.#writersByDatabasePath.get(file) as Set<LucidConnection>
+    const writers = this.#writersByDatabasePath.get(file)
+    if (!writers) return
     writers.delete(connection)
     if (writers.size === 0) this.#writersByDatabasePath.delete(file)
   }
