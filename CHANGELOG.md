@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0 - 2026-11-29
+
 ### Breaking changes
 
 - The package is now `@kevinjohn/adonisjs-request-deduplication`. Remove
@@ -23,6 +25,8 @@
   `UnawaitedNestedOperationException`. Their messages say "operation" in place of "command".
 
 ### Changed
+
+- Verify transaction composition with the published Account Kit 0.11.0 archive.
 
 - Move the release consumer smoke fixture from `examples/release-consumer` to
   `tests/fixtures/release_consumer` and retire the `PKG-29` convention departure.

@@ -11,7 +11,7 @@ const { requestDeduplicator, RECEIPTS_TABLE } = fixturePackage
 
 const makeBusyError = () => Object.assign(new Error('simulated busy'), { code: 'SQLITE_BUSY' })
 
-test.group('executeIn inside Account Kit 0.8.0 authentication.withCurrent', (group) => {
+test.group('executeIn inside Account Kit 0.11.0 authentication.withCurrent', (group) => {
   let fixture: KitFixture
   let users = 0
   group.setup(async () => {
