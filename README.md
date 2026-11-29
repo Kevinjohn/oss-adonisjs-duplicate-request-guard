@@ -25,7 +25,7 @@ node ace configure @kevinjohn/adonisjs-request-deduplication
 node ace migration:run
 ```
 
-The package name changes in the next release. For `0.3.1` and earlier, follow the
+The package name changed in 0.4.0. For `0.3.1` and earlier, follow the
 [README for that release](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.3.1/README.md).
 
 ## What configure changes
