@@ -1,5 +1,5 @@
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from '@japa/runner'
@@ -17,6 +17,13 @@ test.group('executeIn inside Account Kit 0.11.0 authentication.withCurrent', (gr
   group.setup(async () => {
     fixture = await bootKit()
     return () => fixture.close()
+  })
+
+  test('configure registers the proof headers middleware before the body parser', async ({
+    assert,
+  }) => {
+    const kernel = await readFile(fixture.app.makePath('start/kernel.ts'), 'utf8')
+    assert.match(kernel, /account-kit\/middleware\/proof_headers[\s\S]*bodyparser_middleware/)
   })
 
   async function prepareDeduplicatedNotes() {
