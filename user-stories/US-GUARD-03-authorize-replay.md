@@ -6,7 +6,7 @@ As an operation caller, I want request deduplication to check current access bef
 **Access:** `authorizeAccess` runs for fresh and replay calls after initial payload validation; optional `authorizeReplay` runs on completed matching replay. Omission permits replay after access authorisation callback passes.
 **Entry:** Call `requestDeduplicator.execute` or `requestDeduplicator.executeIn` using the original operation namespace and identity.
 **Documentation:** [README operation authorisation callback order](../README.md#usage)
-**Source:** [`reserveAndRun`](../src/receipts.ts)
+**Source:** [`#reserveAndRun`](../src/receipts.ts)
 **Coverage:** [`tests/optional_authorization_callbacks.spec.ts`](../tests/optional_authorization_callbacks.spec.ts), [`tests/identity.spec.ts`](../tests/identity.spec.ts)
 
 ## Acceptance criteria
@@ -16,7 +16,7 @@ As an operation caller, I want request deduplication to check current access bef
 - `parseAuthorization` and `authorizeExecute` apply only to a fresh reservation; they are not rerun during replay.
 - Another actor using the same client IDs is in a separate namespace and learns nothing about the first actor’s result.
 
-- The optional replay callback receives the current operation context and a separate parsed copy of the stored result. Mutating that copy does not change the result returned to the caller. When the callback is omitted, successful current access suffices. The opaque fresh authorisation is never read on the replay branch. See [optional authorisation callback combinations](../tests/optional_authorization_callbacks.spec.ts) and the [replay branch](../src/receipts.ts#L580).
+- The optional replay callback receives the current operation context and a separate parsed copy of the stored result. Mutating that copy does not change the result returned to the caller. When the callback is omitted, successful current access suffices. The opaque fresh authorisation is never read on the replay branch. See [optional authorisation callback combinations](../tests/optional_authorization_callbacks.spec.ts) and the [replay branch](../src/receipts.ts#L429).
 
 ## User flow
 
@@ -48,7 +48,7 @@ flowchart TD
     S2 -->|Fails| X
     S2 --> A2["Call authorizeAccess"]
     A2 -->|Denied| Z["Abort and await children; attempt rollback; rethrow"]
-    A2 --> B["reserveAndRun attempts INSERT pending receipt"]
+    A2 --> B["#reserveAndRun attempts INSERT pending receipt"]
     B -->|Insert errors| Z
     B -->|Insert succeeds| N["Fresh operation path; see US-GUARD-01"]
     B -->|Insert skipped| C["Find same namespace; verify command ID, request key and payload hash"]
@@ -66,4 +66,4 @@ flowchart TD
     T -->|Success on executeIn| P["Return provisional outcome to host transaction owner"]
 ```
 
-**Code references:** [fresh operation flow](US-GUARD-01-execute-command.md#code-flow), [authorisation callback order](../README.md#usage), [replay branch](../src/receipts.ts#L580), [namespace construction](../src/receipts.ts#L461), [refusal rollback](../src/receipts.ts#L480)
+**Code references:** [fresh operation flow](US-GUARD-01-execute-command.md#code-flow), [authorisation callback order](../README.md#usage), [replay branch](../src/receipts.ts#L429), [namespace construction](../src/receipts.ts#L352), [refusal rollback](../src/receipts.ts#L378)

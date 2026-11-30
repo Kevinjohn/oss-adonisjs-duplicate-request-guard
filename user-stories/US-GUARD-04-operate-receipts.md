@@ -17,7 +17,7 @@ As an application operator, I want to configure the receipt table and a supporte
 - A missing migrations directory counts as no existing migration and the migration is published. Any other read failure of the migrations directory (for example permissions, or a file in its place) stops configure with that error before anything is published; fix the directory and rerun.
 - Configure takes an exclusive publication claim before checking for an existing migration. A simultaneous run fails with a rerun diagnostic; once publication finishes, a rerun preserves the migration. A failed publication releases the claim. The operator may remove a stale empty lock directory only after confirming no configure is still running.
 - The migration creates `request_receipts` with unique operation/command-ID and operation/request-key indexes. An outdated cross-actor unique index can produce `E_RECEIPT_SCHEMA`; the host must use the current schema.
-- Public operations require better-sqlite3 and pool maximum one (the default). A competing open Lucid connection is refused when another still-open connection to the same resolved database file was registered by an operation or `assertSupportedConnection`; closed owners are pruned. Unregistered external writers, hard-linked paths and `file:` URI filenames are not detected. Each in-memory or blank-filename connection is independent. A file not created yet is identified through its directory's real path; any other failure to resolve the database path (for example a link loop, or a file used as a directory) surfaces as that filesystem error and the path is not registered.
+- Public operations require better-sqlite3 and pool maximum one (the default). A competing open Lucid connection is refused when another still-open connection to the same resolved database file was registered by an operation or `assertSupportedConnection`; disconnect removes registered owners, and registration prunes closed owners if no event arrived. A disconnect for an already-cleared file entry is harmless. Unregistered external writers, hard-linked paths and `file:` URI filenames are not detected. Each in-memory or blank-filename connection is independent. A file not created yet is identified through its directory's real path; any other failure to resolve the database path (for example a link loop, or a file used as a directory) surfaces as that filesystem error and the path is not registered.
 - The package provides APIs and a migration hook, without mounting HTTP routes or a scheduled cleanup job.
 
 ## User flow
@@ -55,7 +55,6 @@ flowchart TD
     A["configure(command)"] --> L["Acquire exclusive claim at the application root"]
     L -->|Filesystem error| X["Rethrow before createCodemods"]
     L -->|Claim path already exists| Z["Throw publication claim error with rerun guidance"]
-    L -->|Other claim error| X
     L -->|Acquired| R{"Migrations directory exists?"}
     R -->|No| E
     R -->|Yes| N{"Recursive readdir: an entry ending _create_request_receipts_table.ts that is not a regular file?"}
@@ -71,10 +70,10 @@ flowchart TD
     T -->|Claim removal fails| W["Propagate filesystem error"]
     T --> F["Host runs Lucid migration; existing file does not prove application"]
     G["execute, executeIn, pruneReceipts or explicit host boot check"] --> H["assertSupportedConnection"]
-    H --> I["Validate dialect, pool and resolved-file ownership"]
+    H --> I["Validate dialect and pool; start ConnectionWatcher.watch; for files call WriterRegistry.register"]
     I -->|Valid| J["Continue to operation"]
     I -->|Invalid| Q["RuntimeException"]
     I -->|Database path cannot be inspected| Q2["Filesystem error surfaces unchanged; nothing registered"]
 ```
 
-**Code references:** [Configure hook](../configure.ts), [migration](../stubs/make/migration/create_request_receipts_table.stub), [connection check](../src/receipts.ts#L642).
+**Code references:** [Configure hook](../configure.ts), [migration](../stubs/make/migration/create_request_receipts_table.stub), [connection check](../src/receipts.ts#L489), [writer registry](../src/writer_registry.ts#L20).

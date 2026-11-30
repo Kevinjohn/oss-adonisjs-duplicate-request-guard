@@ -11,16 +11,16 @@ As an operation caller, I want to reuse the same operation identity on retries s
 
 ## Acceptance criteria
 
-| Input                                                     | API parameter                | Required/default/conditions                                                                                                                                                                     |
-| --------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `actorId`, `scopeId`                                      | String-typed identity values | Required by `ExecuteInput`; host derives identity and scope from trusted authentication and authorisation. No additional nonempty-string runtime check is promised.                             |
-| `requestIdentity.commandId`, `requestIdentity.requestKey` | Operation identity           | Both values are required and must be well-formed Unicode strings. Preserve the command ID and request key together on retries. The operation name and actor define the receipt namespace.       |
-| `payload`                                                 | Operation payload            | Required JSON value; scope and payload are hashed together. Objects must be plain; arrays and finite numbers are allowed.                                                                       |
-| `authorization`                                           | Opaque optional input        | Parsed only for fresh reservations when `parseAuthorization` exists; omitted parser supplies `undefined`. A non-optional `Authorization` type requires a parser in the public `Operation` type. |
+| Input                                                     | API parameter                | Required/default/conditions                                                                                                                                                                          |
+| --------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `actorId`, `scopeId`                                      | String-typed identity values | Required by `ExecuteInput`; host derives identity and scope from trusted authentication and authorisation. No additional nonempty-string runtime check is promised.                                  |
+| `requestIdentity.commandId`, `requestIdentity.requestKey` | Operation identity           | Both values are required and must be well-formed Unicode strings. Preserve the command ID and request key together on retries. The operation name and actor define the receipt namespace.            |
+| `payload`                                                 | Operation payload            | Required JSON value; scope and payload are hashed together. Objects must be plain; arrays and finite numbers are allowed within the [canonical JSON depth limit](REFERENCE.md#canonical-json-depth). |
+| `authorization`                                           | Opaque optional input        | Parsed only for fresh reservations when `parseAuthorization` exists; omitted parser supplies `undefined`. A non-optional `Authorization` type requires a parser in the public `Operation` type.      |
 
 - The package first acquires SQLite's writer lock, then validates the payload and scope JSON and the operation identity before any authorisation callback. `authorizeAccess` is the first authorisation callback and runs before reservation. Invalid payloads do not commit a receipt.
 - `Operation` requires `name`, `authorizeAccess`, and `work`; omitted execute/replay authorisation callbacks allow their respective path. Use only the provided `trx` for database changes.
-- A fresh reservation calls `parseAuthorization(raw)` when present, then `authorizeExecute(context, authorization)` when present, then `work(context, authorization)`. Context contains `actorId`, `scopeId`, `payload` and `trx`; the parser receives no context. It stores a plain JSON result in the same transaction and returns the original value with `replayed: false`. `execute` opens one transaction and does not retry automatically.
+- A fresh reservation calls `parseAuthorization(raw)` when present, then `authorizeExecute(context, authorization)` when present, then `work(context, authorization)`. Context contains `actorId`, `scopeId`, `payload` and `trx`; the parser receives no context. It stores a plain JSON result within the depth limit in the same transaction and returns the original value with `replayed: false`. `execute` opens one transaction and does not retry automatically.
 - Within the receipt namespace, reusing a command ID or request key finds an existing receipt. A mismatch in either value, scope, or payload reports a conflict.
 - A matching completed receipt returns the stored JSON-equal result with `replayed: true` after replay authorisation if configured. Any matching receipt whose state is not completed reports that the operation is in progress, including re-entry from `work` or `authorizeExecute` with the same `trx` and matching values.
 - A fresh-path failure after the savepoint opens triggers rollback of its receipt and writes. If SQLite already ended the transaction, savepoint cleanup can fail; the original error is preserved and the host must abandon that transaction ([US-GUARD-06](US-GUARD-06-recover-transaction.md)).
@@ -67,9 +67,9 @@ flowchart TD
     B --> B2["snapshotInput copies the operation identity before the transaction is requested"]
     B2 --> B3["client.transaction opens the managed transaction"]
     B3 -->|Transaction open fails| X2
-    B3 --> C["executeInTransaction validates connection and claims frame"]
+    B3 --> C["#executeInTransaction validates connection and claims frame"]
     C -->|Admission error| T
-    C --> V["bindAndAssertOpenTransaction; no-op UPDATE takes writer lock"]
+    C --> V["#bindAndAssertOpenTransaction; no-op UPDATE takes writer lock"]
     V --> D["Hash scope and payload, validate operation identity with assertIdentity, derive namespace from operation name and actor, then open SAVEPOINT"]
     V -->|Error| T["Reject; managed transaction rolls back"]
     D -->|Validation or savepoint error| T
@@ -85,7 +85,7 @@ flowchart TD
     F -->|Yes| H["parseAuthorization (fresh-only parsing); authorizeExecute (transactional authorisation callback); work (the operation)"]
     H --> I["Validate and serialise work result; completeReceipt requires one pending row"]
     I --> J["Build replayed=false outcome"]
-    L --> K["assertSettled; release savepoint"]
+    L --> K["#assertSettled; release savepoint"]
     J --> K
     K --> M["Release frame; Lucid commits managed transaction"]
     M -->|Commit fails| X2
@@ -99,4 +99,4 @@ flowchart TD
     Y --> T
 ```
 
-**Code references:** [API](../index.ts), [execute](../src/receipts.ts#L743), [Operation](../src/types.ts#L41)
+**Code references:** [API](../index.ts), [execute](../src/receipts.ts#L574), [Operation](../src/types.ts#L41)

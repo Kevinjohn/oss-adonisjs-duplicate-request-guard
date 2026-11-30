@@ -6,7 +6,7 @@ As the host transaction owner, I want to recognise when SQLite has ended my tran
 **Access:** Host application using a supported Lucid connection.
 **Entry:** A failed deduplicated call, or a subsequent `requestDeduplicator.executeIn(trx, operation, input)` on the affected client.
 **Documentation:** [Transaction contracts](../README.md#contracts)
-**Source:** [Transaction watcher and admission](../src/receipts.ts#L226)
+**Source:** [Connection watcher](../src/connection_watcher.ts), [transaction admission](../src/receipts.ts#L271)
 **Coverage:** [Transaction loss and recovery](../tests/lost_transaction.spec.ts)
 
 ## Acceptance criteria
@@ -35,11 +35,11 @@ Scope: transaction loss detection and recovery; the host owns retry and outer ro
 
 ```mermaid
 flowchart TD
-    W["watchConnection registers Knex query and pool listeners"] --> Q{"Observed query started inside transaction and ended it?"}
+    W["ConnectionWatcher.watch registers Knex query and pool listeners"] --> Q{"Observed query started inside transaction and ended it?"}
     Q -->|Yes| L["Mark driver in lostConnections"]
     Q -->|No| N["No new loss mark"]
     L --> R["Next pool acquireSuccess clears mark for new owner"]
-    A["executeInTransaction validates owner and connection; claimOperationFrame"] --> C["runClaimed: bindAndAssertOpenTransaction"]
+    A["#executeInTransaction validates owner and connection; OperationFrameTracker.claim"] --> C["#runClaimed: #bindAndAssertOpenTransaction"]
     C --> K{"Lucid client already completed?"}
     K -->|Yes| E["E_TRANSACTION_LOST; release frame"]
     K -->|No| D{"Driver reports open transaction and is not marked lost?"}
@@ -54,4 +54,4 @@ flowchart TD
     I -->|Succeeds| J["Release frame; return provisional outcome"]
 ```
 
-**Code references:** [bindAndAssertOpenTransaction](../src/receipts.ts#L264), [runClaimed](../src/receipts.ts#L442), [E_TRANSACTION_LOST](../src/errors.ts#L139).
+**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L55), [#bindAndAssertOpenTransaction](../src/receipts.ts#L271), [#runClaimed](../src/receipts.ts#L333), [E_TRANSACTION_LOST](../src/errors.ts#L139).
