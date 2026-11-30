@@ -45,7 +45,7 @@ export class InvalidCommandValueException extends Exception {
 export class InvalidCommandResultException extends Exception {
   static code = 'E_INVALID_COMMAND_RESULT'
   static status = 500
-  static message = `Command result must be ${PLAIN_JSON}`
+  static message = `Command result must be ${PLAIN_JSON} within the configured size limit`
 
   constructor() {
     super()
@@ -99,8 +99,10 @@ export class ReceiptSchemaException extends Exception {
 export class ReceiptNotPendingException extends Exception {
   static code = 'E_RECEIPT_NOT_PENDING'
   static status = 500
-  constructor(commandId: string, updatedRowCount: number) {
-    super(`Receipt "${commandId}" was not pending (updated ${updatedRowCount} rows)`)
+  static message = 'Command could not be completed'
+
+  constructor() {
+    super()
   }
 }
 

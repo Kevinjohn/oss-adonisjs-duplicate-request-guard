@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Security
+
+- Verify both full unique receipt indexes before calling host authorisation or work, and recheck
+  when SQLite reports a schema change.
+- Hash and pass the same frozen JSON payload snapshot to operation callbacks.
+- Enforce host-configurable UTF-8 size limits for receipt identity, payload and result data.
+  Defaults are 1,024 bytes per identity field and 65,536 bytes each for payloads and results.
+  Operations with existing larger values need explicit limits. Oversized fresh results roll back
+  the operation and existing oversized results are refused on replay.
+- Return a fixed completion error message. Opt-in diagnostics report only whether completion
+  matched zero or multiple pending receipts. Code that constructs `E_RECEIPT_NOT_PENDING`
+  directly now calls the constructor without arguments. The error code and class are unchanged.
+
 ## 0.5.0 - 2026-11-30
 
 ### Fixed

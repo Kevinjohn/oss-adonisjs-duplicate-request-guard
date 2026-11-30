@@ -20,4 +20,5 @@ export type {
   OperationContext,
   Outcome,
   PruneOptions,
+  ReceiptLimits,
 } from './src/types.ts'

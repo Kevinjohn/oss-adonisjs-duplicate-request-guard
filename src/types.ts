@@ -10,14 +10,15 @@ export interface RequestIdentity {
 export interface OperationContext<Payload> {
   actorId: string
   scopeId: string
-  payload: Payload
+  /** Frozen JSON snapshot used to compute the receipt hash. */
+  readonly payload: Payload
   trx: TransactionClientContract
 }
 
 interface OperationCallbacks<Payload, Authorization, Result> {
   /** Host-chosen stable operation namespace for request keys, combined with the actor id. */
   name: string
-  /** Runs first, before reservation. Throw to deny; nothing is written. */
+  /** Runs after input and receipt schema validation, before reservation. Throw to deny. */
   authorizeAccess(context: OperationContext<Payload>): Promise<void> | void
   /** Runs on every replay, with the stored result. Omitted means allow the replay. */
   authorizeReplay?(context: OperationContext<Payload>, result: Result): Promise<void> | void
@@ -58,12 +59,22 @@ export interface ExecuteInput<Payload> {
   actorId: string
   /** Scope established by host authorisation. */
   scopeId: string
-  /** Validated JSON operation payload; must remain unchanged until the call settles. */
+  /** Validated JSON operation payload, snapshotted at dispatch. */
   payload: Payload
   /** Client-supplied paired identity. Stored field and member names are retained for compatibility. */
   requestIdentity: RequestIdentity
   /** Opaque. Passed to `parseAuthorization` only when this request wins a fresh reservation. */
   authorization?: unknown
+}
+
+/** Host-selected byte limits passed separately from untrusted execution input. */
+export interface ReceiptLimits {
+  /** Per persisted identity field, including the encoded operation and actor tuple. Default 1024. */
+  maxIdentityBytes?: number
+  /** Maximum UTF-8 bytes in the canonical JSON payload. Default 65536. */
+  maxPayloadBytes?: number
+  /** Maximum UTF-8 bytes in a fresh or stored JSON result. Default 65536. */
+  maxResultBytes?: number
 }
 
 /**

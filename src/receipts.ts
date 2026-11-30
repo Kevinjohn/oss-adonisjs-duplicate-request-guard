@@ -3,7 +3,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { QueryClientContract, TransactionClientContract } from '@adonisjs/lucid/types/database'
-import { ConnectionWatcher, acquireBoundDriverConnection } from './connection_watcher.ts'
+import { parseFrozenJson, serializeCanonicalJson } from './canonical_json.ts'
+import {
+  ConnectionWatcher,
+  acquireBoundDriverConnection,
+  type DriverConnection,
+} from './connection_watcher.ts'
+import { debug } from './debug.ts'
 import {
   E_DUPLICATE_REQUEST_CONFLICT,
   E_DUPLICATE_REQUEST_IN_PROGRESS,
@@ -16,78 +22,49 @@ import {
 } from './errors.ts'
 import { internalHooks } from './internal_hooks.ts'
 import { OperationFrameTracker, type Frame } from './operation_frame_tracker.ts'
-import type { ExecuteInput, Operation, OperationContext, Outcome, PruneOptions } from './types.ts'
+import { QUALIFIED_RECEIPTS_TABLE, ReceiptSchema } from './receipt_schema.ts'
+import type {
+  ExecuteInput,
+  Operation,
+  OperationContext,
+  Outcome,
+  PruneOptions,
+  ReceiptLimits,
+} from './types.ts'
 import { writerRegistry, type LucidConnection } from './writer_registry.ts'
 
 export { internalHooks, writerRegistry }
 
-/** Table created by the published migration. */
-export const RECEIPTS_TABLE = 'request_receipts'
+export { RECEIPTS_TABLE } from './receipt_schema.ts'
 
 /** The only dialect the package is tested on. Others are refused. */
 const SUPPORTED_DIALECT = 'better-sqlite3'
 
-/** Maximum nesting depth accepted by canonical JSON serialization. */
-const MAX_SERIALIZATION_DEPTH = 32
+const DEFAULT_LIMITS = {
+  maxIdentityBytes: 1024,
+  maxPayloadBytes: 64 * 1024,
+  maxResultBytes: 64 * 1024,
+}
 
-/**
- * Canonical JSON text for plain JSON data, with object keys sorted. Anything that JSON cannot carry
- * faithfully (undefined, functions, symbols, BigInt, non-finite numbers, Dates, Maps, typed arrays,
- * class instances, sparse arrays, symbol keys, getters and setters, non-enumerable keys, cycles,
- * or nesting deeper than 32 levels) calls `refuse`, so two different values can
- * never share a text and every stored text parses back to an equal value.
- */
-function serializeCanonicalJson(
-  value: unknown,
-  refuse: () => never,
-  ancestors = new Set<object>(),
-  depth = 0
-): string {
-  if (depth > MAX_SERIALIZATION_DEPTH) return refuse()
-  switch (typeof value) {
-    case 'string':
-    case 'boolean':
-      return JSON.stringify(value)
-    case 'number':
-      return Number.isFinite(value) ? JSON.stringify(value) : refuse()
-    case 'object':
-      break
-    default:
-      return refuse()
-  }
-  if (value === null) return 'null'
-  if (ancestors.has(value)) return refuse()
-  ancestors.add(value)
-  try {
-    const prototype = Object.getPrototypeOf(value)
-    if (Object.getOwnPropertySymbols(value).length > 0) return refuse()
-    // Every own key, hidden ones included; read through descriptors, so no getter or method of the
-    // value runs and the stored text is what a later read of the value gives.
-    const names = Object.getOwnPropertyNames(value)
-    const serializeOwnValue = (key: string | number) => {
-      const descriptor = Object.getOwnPropertyDescriptor(value, key)
-      if (!descriptor?.enumerable || !('value' in descriptor)) return refuse()
-      return serializeCanonicalJson(descriptor.value, refuse, ancestors, depth + 1)
+function resolveLimits(limits: ReceiptLimits): Required<ReceiptLimits> {
+  const resolved = { ...DEFAULT_LIMITS }
+  for (const key of Object.keys(DEFAULT_LIMITS) as (keyof ReceiptLimits)[]) {
+    const value = limits[key]
+    if (value === undefined) continue
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new InvalidArgumentsException(
+        `Request deduplication limits.${key} must be a positive safe integer`
+      )
     }
-    if (Array.isArray(value)) {
-      // The indices 0..length-1, each an own data property, plus the intrinsic `length`.
-      if (prototype !== Array.prototype || names.length !== value.length + 1) return refuse()
-      const items: string[] = []
-      for (let index = 0; index < value.length; index++) items.push(serializeOwnValue(index))
-      return `[${items.join(',')}]`
-    }
-    if (prototype !== Object.prototype && prototype !== null) return refuse()
-    return `{${names
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${serializeOwnValue(key)}`)
-      .join(',')}}`
-  } finally {
-    ancestors.delete(value)
+    resolved[key] = value
   }
+  return resolved
 }
 
 const refusePayload = (): never => {
-  throw new E_INVALID_COMMAND_VALUE()
+  throw new E_INVALID_COMMAND_VALUE(
+    'Command payload must be plain JSON data within the configured size limit'
+  )
 }
 const refuseResult = (): never => {
   throw new E_INVALID_COMMAND_RESULT()
@@ -98,12 +75,36 @@ const refuseResult = (): never => {
  * so the retry could never match the stored row. The actor, operation name and scope reach the
  * stored identity only through JSON.stringify, which escapes lone surrogates.
  */
-function assertIdentity(...identity: unknown[]) {
+function assertIdentity(maxBytes: number, ...identity: unknown[]) {
   // An untyped host can forward a number or nothing at all: refuse it rather than throw a TypeError.
-  if (!identity.every((value) => typeof value === 'string' && value.isWellFormed())) {
+  if (
+    !identity.every(
+      (value) => typeof value === 'string' && (value.length > maxBytes || value.isWellFormed())
+    )
+  ) {
     throw new E_INVALID_COMMAND_VALUE(
       'Command id and request key must be well-formed Unicode strings'
     )
+  }
+  for (const value of identity) assertIdentitySize(value, maxBytes)
+}
+
+/** Checks a stored identity field before allocating its JSON representation. */
+function assertIdentitySize(value: unknown, maxBytes: number): asserts value is string {
+  if (typeof value !== 'string' || value.length > maxBytes || Buffer.byteLength(value) > maxBytes) {
+    throw new E_INVALID_COMMAND_VALUE(
+      'Command identity fields must be text within the configured size limit'
+    )
+  }
+}
+
+/** Rejects an unreadable stored result without exposing its contents in a parse error. */
+function parseStoredResult<Result>(serialized: string | null, maxBytes: number): Result {
+  if (serialized === null || Buffer.byteLength(serialized) > maxBytes) return refuseResult()
+  try {
+    return JSON.parse(serialized) as Result
+  } catch {
+    return refuseResult()
   }
 }
 
@@ -138,13 +139,17 @@ export async function completeReceipt(
 ) {
   const updatedRowCount = Number(
     await trx
-      .from(RECEIPTS_TABLE)
-      .where('operation', namespace)
-      .where('command_id', commandId)
+      .from(QUALIFIED_RECEIPTS_TABLE)
+      // Use the same binary equality as the unique receipt indexes.
+      .whereRaw('operation COLLATE BINARY = ?', [namespace])
+      .whereRaw('command_id COLLATE BINARY = ?', [commandId])
       .where('state', 'pending')
       .update({ state: 'completed', result: serialized, updated_at: new Date().toISOString() })
   )
-  if (updatedRowCount !== 1) throw new E_RECEIPT_NOT_PENDING(commandId, updatedRowCount)
+  if (updatedRowCount !== 1) {
+    debug('%j', { code: 'E_RECEIPT_NOT_PENDING', updatedRowCount: Math.min(updatedRowCount, 2) })
+    throw new E_RECEIPT_NOT_PENDING()
+  }
 }
 
 /** The nested operations started under this one that are still open. */
@@ -180,28 +185,58 @@ async function abortChildren(frame: Frame) {
   return childRunResults.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
 }
 
-// Preserve the dispatch identity while leaving authorization lazy and the payload by reference.
-function snapshotInput<Payload>(input: ExecuteInput<Payload>): ExecuteInput<Payload> {
+/** The callback input and receipt identity captured synchronously at dispatch. */
+interface AdmittedInput<Payload> extends ExecuteInput<Payload> {
+  namespace: string
+  payloadHash: string
+  maxResultBytes: number
+}
+
+function snapshotInput<Payload>(
+  input: ExecuteInput<Payload>,
+  operationName: string,
+  options: ReceiptLimits
+): AdmittedInput<Payload> {
+  const { maxIdentityBytes, maxPayloadBytes, maxResultBytes } = resolveLimits(options)
   const { actorId, scopeId, payload, requestIdentity } = input
+  const commandId = requestIdentity?.commandId
+  const requestKey = requestIdentity?.requestKey
+  assertIdentity(maxIdentityBytes, commandId, requestKey)
+  assertIdentitySize(actorId, maxIdentityBytes)
+  assertIdentitySize(scopeId, maxIdentityBytes)
+  assertIdentitySize(operationName, maxIdentityBytes)
+  // A JSON tuple cannot be confused across the operation/actor boundary.
+  const namespace = JSON.stringify([operationName, actorId])
+  assertIdentitySize(namespace, maxIdentityBytes)
+
+  const serializedPayload = serializeCanonicalJson(payload, maxPayloadBytes, refusePayload, 1)
+  // Keep the original canonical hash and depth for receipts created by earlier releases.
+  const payloadHash = createHash('sha256')
+    .update(`{"payload":${serializedPayload},"scopeId":${JSON.stringify(scopeId)}}`)
+    .digest('hex')
   return {
     actorId,
     scopeId,
-    payload,
-    requestIdentity: {
-      commandId: requestIdentity?.commandId,
-      requestKey: requestIdentity?.requestKey,
-    },
+    payload: parseFrozenJson<Payload>(serializedPayload),
+    requestIdentity: { commandId, requestKey },
+    namespace,
+    payloadHash,
+    maxResultBytes,
+    // Authorization stays opaque and lazy until a fresh receipt is reserved.
     get authorization() {
       return input.authorization
     },
   }
 }
 
+type SchemaVerified = (connection: DriverConnection, version: number) => void
+
 /** An operation to run on a transaction, with its input admitted once the transaction is claimed. */
 interface TransactionRunInput<Payload, Authorization, Result> {
   trx: TransactionClientContract
   operation: Operation<Payload, Authorization, Result>
-  admitInput: () => ExecuteInput<Payload>
+  admitInput: () => AdmittedInput<Payload>
+  onSchemaVerified?: SchemaVerified
   /** Called with the operation's frame as soon as it is claimed, before any await. */
   onClaimed?: (frame: Frame) => void
 }
@@ -211,7 +246,8 @@ interface ClaimedRunInput<Payload, Authorization, Result> {
   trx: TransactionClientContract
   frame: Frame
   operation: Operation<Payload, Authorization, Result>
-  input: ExecuteInput<Payload>
+  input: AdmittedInput<Payload>
+  onSchemaVerified?: SchemaVerified
 }
 
 /**
@@ -243,14 +279,13 @@ function attachCause(error: unknown, cause: unknown) {
   }
 }
 
-/** A claimed operation inside its savepoint, with the receipt identity it reserves. */
+/** A claimed operation inside its savepoint, with the context shared by its callbacks. */
 interface ReservationInput<Payload, Authorization, Result> extends ClaimedRunInput<
   Payload,
   Authorization,
   Result
 > {
-  namespace: string
-  payloadHash: string
+  context: OperationContext<Payload>
 }
 
 /**
@@ -267,6 +302,7 @@ interface ReservationInput<Payload, Authorization, Result> extends ClaimedRunInp
 class RequestDeduplicator {
   #connections = new ConnectionWatcher()
   #frames = new OperationFrameTracker()
+  #schema = new ReceiptSchema()
 
   /**
    * Binds the operation to its connection and asks better-sqlite3 whether a transaction is still open
@@ -280,6 +316,7 @@ class RequestDeduplicator {
     const connection = (frame.connection = await acquireBoundDriverConnection(frame.trx))
     this.#connections.trackBoundConnection(frame.trx, connection)
     this.#assertLive(frame)
+    return connection
   }
 
   /**
@@ -308,6 +345,7 @@ class RequestDeduplicator {
     trx,
     operation,
     admitInput,
+    onSchemaVerified,
     onClaimed,
   }: TransactionRunInput<Payload, Authorization, Result>): Promise<Outcome<Result>> {
     if (!trx.isTransaction) {
@@ -321,7 +359,9 @@ class RequestDeduplicator {
       // The one outcome both observers see: this call's caller and an unwinding parent, which attaches
       // it as its error's cause.
       frame.run = this.#frames
-        .run(frame, () => this.#runClaimed({ trx, frame, operation, input: admitted }))
+        .run(frame, () =>
+          this.#runClaimed({ trx, frame, operation, input: admitted, onSchemaVerified })
+        )
         .catch((error: unknown) => {
           // An enclosing operation rolled back over this one: report that, not the knock-on failure.
           if (frame.aborted && !(error instanceof E_UNAWAITED_NESTED_OPERATION)) {
@@ -340,21 +380,19 @@ class RequestDeduplicator {
     frame,
     operation,
     input,
+    onSchemaVerified,
   }: ClaimedRunInput<Payload, Authorization, Result>): Promise<Outcome<Result>> {
-    // Take SQLite's writer lock before the first read. A deferred transaction that reads and then
-    // writes fails with SQLITE_BUSY_SNAPSHOT when another process committed in between.
     this.#assertLive(frame)
-    await this.#bindAndAssertOpenTransaction(frame)
-    await trx.rawQuery(`UPDATE ${RECEIPTS_TABLE} SET id = id WHERE 0`)
-    // Validate before any authorisation callback runs: a payload that cannot be hashed faithfully is the client's error.
-    const payloadHash = createHash('sha256')
-      .update(
-        serializeCanonicalJson({ scopeId: input.scopeId, payload: input.payload }, refusePayload)
-      )
-      .digest('hex')
-    assertIdentity(input.requestIdentity.commandId, input.requestIdentity.requestKey)
-    // A JSON tuple cannot be confused across the operation/actor boundary.
-    const namespace = JSON.stringify([operation.name, input.actorId])
+    const connection = await this.#bindAndAssertOpenTransaction(frame)
+    // A deferred transaction that reads before taking the writer lock can fail with SQLITE_BUSY_SNAPSHOT.
+    const schemaVersion = await this.#schema.lockAndVerify(trx, connection)
+    onSchemaVerified?.(connection, schemaVersion)
+    const context: OperationContext<Payload> = Object.freeze({
+      actorId: input.actorId,
+      scopeId: input.scopeId,
+      payload: input.payload,
+      trx,
+    })
 
     // A raw savepoint on the caller's transaction, not a knex child transaction: knex would make
     // every other use of `trx` (a nested executeIn, trx.transaction()) wait for the child, forever.
@@ -363,20 +401,8 @@ class RequestDeduplicator {
     await trx.rawQuery(`SAVEPOINT ${savepoint}`)
     try {
       this.#assertLive(frame)
-      await operation.authorizeAccess({
-        actorId: input.actorId,
-        scopeId: input.scopeId,
-        payload: input.payload,
-        trx,
-      })
-      const outcome = await this.#reserveAndRun({
-        trx,
-        frame,
-        operation,
-        input,
-        namespace,
-        payloadHash,
-      })
+      await operation.authorizeAccess(context)
+      const outcome = await this.#reserveAndRun({ trx, frame, operation, input, context })
       this.#assertSettled(frame)
       await trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
       return outcome
@@ -396,21 +422,15 @@ class RequestDeduplicator {
     frame,
     operation,
     input,
-    namespace,
-    payloadHash,
+    context,
   }: ReservationInput<Payload, Authorization, Result>): Promise<Outcome<Result>> {
-    const context: OperationContext<Payload> = {
-      actorId: input.actorId,
-      scopeId: input.scopeId,
-      payload: input.payload,
-      trx,
-    }
+    const { namespace, payloadHash, maxResultBytes } = input
     const writtenAt = new Date().toISOString()
     this.#assertLive(frame)
     // The unique indexes on (operation, command_id) and (operation, request_key) arbitrate;
     // RETURNING yields a row only when this insert won.
     const insertedReceipts = (await trx.rawQuery(
-      `INSERT INTO ${RECEIPTS_TABLE}
+      `INSERT INTO ${QUALIFIED_RECEIPTS_TABLE}
          (id, scope_id, command_id, operation, request_key, payload_hash, state, result, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)
        ON CONFLICT DO NOTHING RETURNING id`,
@@ -429,13 +449,24 @@ class RequestDeduplicator {
     if (insertedReceipts.length === 0) {
       this.#assertLive(frame)
       const matchingReceipts = await trx
-        .from(RECEIPTS_TABLE)
-        .where('operation', namespace)
-        .where((query) => {
-          void query
-            .where('command_id', input.requestIdentity.commandId)
-            .orWhere('request_key', input.requestIdentity.requestKey)
-        })
+        .from(QUALIFIED_RECEIPTS_TABLE)
+        .select(
+          'command_id',
+          'request_key',
+          'payload_hash',
+          'state',
+          // SQLite TEXT may be UTF-16, so prefilter at twice the UTF-8 limit, then check exact bytes in JS.
+          trx.raw(
+            `CASE WHEN typeof(result) = 'text' AND length(CAST(result AS BLOB)) <= ?
+              THEN result END AS result`,
+            [2 * maxResultBytes]
+          )
+        )
+        .whereRaw('operation COLLATE BINARY = ?', [namespace])
+        .whereRaw('(command_id COLLATE BINARY = ? OR request_key COLLATE BINARY = ?)', [
+          input.requestIdentity.commandId,
+          input.requestIdentity.requestKey,
+        ])
       // The insert lost to a unique index, yet no row in this namespace matches: the table still
       // has a unique index from an older stub (command_id across every actor).
       if (matchingReceipts.length === 0) throw new E_RECEIPT_SCHEMA()
@@ -451,10 +482,11 @@ class RequestDeduplicator {
       if (row.state !== 'completed') throw new E_DUPLICATE_REQUEST_IN_PROGRESS()
       this.#assertLive(frame)
       // The authorisation callback gets its own copy: whatever it does to it, the caller receives the stored result.
+      const result = parseStoredResult<Result>(row.result, maxResultBytes)
       await operation.authorizeReplay?.(context, JSON.parse(row.result) as Result)
       frame.closing = true
       internalHooks.emitClosing()
-      return { replayed: true, result: JSON.parse(row.result) as Result }
+      return { replayed: true, result }
     }
 
     // Fresh only, in role order: parsing of the client's opaque authorisation, the transactional
@@ -472,7 +504,7 @@ class RequestDeduplicator {
     await completeReceipt(trx, {
       namespace,
       commandId: input.requestIdentity.commandId,
-      serialized: serializeCanonicalJson(result, refuseResult),
+      serialized: serializeCanonicalJson(result, maxResultBytes, refuseResult),
     })
     return { replayed: false, result }
   }
@@ -522,35 +554,30 @@ class RequestDeduplicator {
 
   /**
    * Runs one operation inside a transaction the host owns (for example Account Kit `withCurrent`).
-   * Order: authorizeAccess, reserve, then either authorizeReplay (replay) or parseAuthorization,
-   * authorizeExecute, work, complete (fresh). Everything after validation runs under a savepoint, so
-   * a failure rolls back the pending row and the work even if the host swallows it and commits.
+   * Validates identity, the payload snapshot and the receipt schema before authorizeAccess. Then
+   * reserves the receipt and runs authorizeReplay or parseAuthorization, authorizeExecute, work and
+   * completion. Callbacks and receipt writes share a savepoint, so a failed result validation rolls
+   * back the work even if the host catches the error and commits.
    * Await it before issuing any other query on `trx`.
    *
    * @example
    * ```ts
-   * import { requestDeduplicator, type ExecuteInput } from '@kevinjohn/adonisjs-request-deduplication'
-   * import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
-   * import { createNote } from '#operations/create_note'
-   *
-   * export async function createNoteInTransaction(
-   *   trx: TransactionClientContract,
-   *   input: ExecuteInput<{ body: string }>
-   * ) {
-   *   return requestDeduplicator.executeIn(trx, createNote, input)
-   * }
+   * const outcome = await requestDeduplicator.executeIn(trx, createNote, input, {
+   *   maxResultBytes: 16_384,
+   * })
    * ```
    */
   executeIn<Payload, Authorization, Result>(
     trx: TransactionClientContract,
     operation: Operation<Payload, Authorization, Result>,
-    input: ExecuteInput<Payload>
+    input: ExecuteInput<Payload>,
+    limits: ReceiptLimits = {}
   ): Promise<Outcome<Result>> {
     let claimed: Frame | undefined
     const run = this.#executeInTransaction({
       trx,
       operation,
-      admitInput: () => snapshotInput(input),
+      admitInput: () => snapshotInput(input, operation.name, limits),
       onClaimed: (frame) => {
         claimed = frame
       },
@@ -563,23 +590,21 @@ class RequestDeduplicator {
 
   /**
    * Managed owner: opens and commits its own transaction, once. It does not retry. Do not call it
-   * inside another transaction owner, and do not wrap it in a retrier.
+   * inside another transaction owner, and do not wrap it in a retrier. Identity and payload limits
+   * are checked before opening the transaction.
    *
    * @example
    * ```ts
-   * import { requestDeduplicator, type ExecuteInput } from '@kevinjohn/adonisjs-request-deduplication'
-   * import db from '@adonisjs/lucid/services/db'
-   * import { createNote } from '#operations/create_note'
-   *
-   * export async function submitNote(input: ExecuteInput<{ body: string }>) {
-   *   return requestDeduplicator.execute(db.connection(), createNote, input)
-   * }
+   * const outcome = await requestDeduplicator.execute(db.connection(), createNote, input, {
+   *   maxPayloadBytes: 16_384,
+   * })
    * ```
    */
   async execute<Payload, Authorization, Result>(
     client: QueryClientContract,
     operation: Operation<Payload, Authorization, Result>,
-    input: ExecuteInput<Payload>
+    input: ExecuteInput<Payload>,
+    limits: ReceiptLimits = {}
   ): Promise<Outcome<Result>> {
     if (client.isTransaction) {
       throw new InvalidArgumentsException(
@@ -587,10 +612,22 @@ class RequestDeduplicator {
       )
     }
     this.assertSupportedConnection(client)
-    const admitted = snapshotInput(input)
-    return client.transaction((trx) =>
-      this.#executeInTransaction({ trx, operation, admitInput: () => admitted })
+    const admitted = snapshotInput(input, operation.name, limits)
+    let verifiedSchema!: { connection: DriverConnection; version: number }
+    const outcome = await client.transaction((trx) =>
+      this.#executeInTransaction({
+        trx,
+        operation,
+        admitInput: () => admitted,
+        onSchemaVerified: (connection, version) => {
+          verifiedSchema = { connection, version }
+        },
+      })
     )
+    // Never cache a schema version from an uncommitted caller-owned transaction. A rollback can
+    // restore an older version number, allowing a different future schema to reuse the number.
+    this.#schema.rememberCommitted(verifiedSchema.connection, verifiedSchema.version)
+    return outcome
   }
 
   /**
@@ -610,7 +647,7 @@ class RequestDeduplicator {
     this.assertSupportedConnection(client)
     // Throws for an invalid Date, before any query.
     const cutoff = options.olderThan.toISOString()
-    const query = client.from(RECEIPTS_TABLE).where('state', 'completed')
+    const query = client.from(QUALIFIED_RECEIPTS_TABLE).where('state', 'completed')
     // Stored timestamps have four-digit years. A year above 9999 is written "+YYYYYY", which sorts
     // before them as text, yet every stored receipt is older. (A year before 0 sorts first and
     // deletes nothing, which is also right.)

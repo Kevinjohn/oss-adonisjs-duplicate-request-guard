@@ -45,9 +45,23 @@ node ace configure @kevinjohn/adonisjs-request-deduplication
 `configure` publishes the receipts migration to `app.migrationsPath()`, which defaults to
 `database/migrations`. If the Lucid connection sets `migrations.paths`, include the publication
 directory there or move the migration into one of those paths. Then run `node ace migration:run`.
+The receipt table must have full unique indexes on `(operation, command_id)` and
+`(operation, request_key)`, as created by the published migration. If either is missing or
+incompatible, execution throws `E_RECEIPT_SCHEMA` before calling `authorizeAccess`.
 
 For `0.3.1` and earlier under the old package name, see the
 [v0.3.1 README](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.3.1/README.md).
+
+## Receipt limits
+
+Identity fields (`commandId`, `requestKey`, `scopeId`, and the encoded operation/actor tuple) each
+allow up to 1,024 UTF-8 bytes by default. Canonical JSON payloads and results each allow up to
+65,536 UTF-8 bytes. The host can pass `ReceiptLimits` as the fourth argument to `execute` or
+`executeIn`. Each override must be a positive safe integer. Use consistent limits across retries.
+
+Identity and payload limits apply before the guard takes SQLite's writer lock. An oversized fresh
+result rolls back both the receipt and work. An oversized stored result fails replay before
+`authorizeReplay` and leaves the receipt available for a retry with a sufficient result limit.
 
 ## Usage
 
@@ -68,12 +82,14 @@ const createNote: Operation<{ body: string }, undefined, { noteId: number }> = {
 }
 
 // Derive actorId/scopeId server-side; the client resends commandId + requestKey on retry.
-return requestDeduplicator.execute(db.connection(), createNote, {
+const input = {
   actorId,
   scopeId: actorId,
   payload: { body },
   requestIdentity: { commandId, requestKey },
-})
+}
+const limits = { maxPayloadBytes: 16_384, maxResultBytes: 16_384 }
+return requestDeduplicator.execute(db.connection(), createNote, input, limits)
 ```
 
 The first call returns `{ result: { noteId }, replayed: false }`; a retry with the same identity,
@@ -86,6 +102,8 @@ Order of execution:
 
 - **`better-sqlite3` only, `pool.max: 1`.** Other dialects or multi-connection SQLite pools throw
   `RuntimeException` before querying.
+- **Frozen payload.** The guard takes a canonical JSON snapshot at dispatch. The hash and all
+  callbacks use that snapshot, including its nested objects and arrays.
 - **Database-only callbacks.** Authorisation callbacks and `work` may run again if the host
   retries its transaction. Use the supplied `trx` for database work. For email or webhook delivery,
   write an outbox row in `trx` and let a separate process deliver it.
@@ -104,6 +122,10 @@ Import `errors` (or named constructors) from `@kevinjohn/adonisjs-request-dedupl
 unfinished receipt, such as re-entry from an operation callback),
 `E_INVALID_COMMAND_VALUE` (400), `E_CONCURRENT_OPERATION`, `E_UNAWAITED_NESTED_OPERATION`,
 `E_INVALID_COMMAND_RESULT`, `E_RECEIPT_NOT_PENDING`, `E_RECEIPT_SCHEMA`, `E_TRANSACTION_LOST` (500).
+
+`E_RECEIPT_NOT_PENDING` reports “Command could not be completed”. Set
+`NODE_DEBUG=request-deduplication:receipts` to log whether completion matched zero or multiple
+pending receipts. The diagnostic uses `updatedRowCount: 2` for any count above one.
 
 ## Where to go next
 
