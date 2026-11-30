@@ -1,13 +1,17 @@
 # @kevinjohn/adonisjs-request-deduplication
 
+[![checks](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/actions/workflows/checks.yml)
+[![Node.js 24+](https://img.shields.io/badge/node-%3E%3D24-339933)](package.json)
+[![AdonisJS 7](https://img.shields.io/badge/AdonisJS-7-5a45ff)](https://adonisjs.com)
+
+> Pre-release. Installed from GitHub releases; not on npm.
+
 Run each request once. When the same request arrives again (a double-click, or a retry after a
 dropped connection), the client gets the first result back instead of a second execution.
 
 For AdonisJS 7 and Lucid 22. Each request's receipt is reserved by a unique index and completed in
 the same transaction as the request's own writes, so a failed request leaves nothing behind and its
 retry runs fresh.
-
-> Pre-release. Distributed through GitHub release archives.
 
 ## Install
 
@@ -190,7 +194,7 @@ Match an operation failure by its `code` or with `instanceof errors.E_<CODE>`, f
 available as named imports from the package.
 
 The operation exceptions are `E_DUPLICATE_REQUEST_CONFLICT` (409),
-`E_DUPLICATE_REQUEST_IN_PROGRESS` (409, only on re-entry from the operation's own `work` or authorisation callbacks),
+`E_DUPLICATE_REQUEST_IN_PROGRESS` (409, when a matching receipt is not yet completed, such as re-entry from the operation's own `work` or authorisation callbacks),
 `E_INVALID_COMMAND_VALUE` (400), `E_CONCURRENT_OPERATION`, `E_UNAWAITED_NESTED_OPERATION`,
 `E_INVALID_COMMAND_RESULT`, `E_RECEIPT_NOT_PENDING`,
 `E_RECEIPT_SCHEMA` (receipts table from an older stub) and `E_TRANSACTION_LOST` (500).

@@ -303,4 +303,20 @@ test.group('schema and value edges', () => {
     )
     assert.equal(calls.access, 0)
   })
+
+  test('a deeply nested payload is refused with E_INVALID_COMMAND_VALUE instead of overflowing the stack', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    const { operation, calls } = makeNoteOperation()
+    let nested: Record<string, unknown> = { leaf: true }
+    for (let index = 0; index < 33; index++) nested = { next: nested }
+    await assert.rejects(
+      () =>
+        requestDeduplicator.execute(client, operation, makeOperationInput(1, { payload: nested })),
+      errors.E_INVALID_COMMAND_VALUE
+    )
+    assert.equal(calls.access, 0)
+    assert.lengthOf(await listReceipts(client), 0)
+  })
 })

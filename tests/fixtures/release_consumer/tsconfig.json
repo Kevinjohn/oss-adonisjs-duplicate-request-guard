@@ -1,11 +1,4 @@
 {
-  "compilerOptions": {
-    "module": "NodeNext",
-    "target": "ESNext",
-    "strict": true,
-    "skipLibCheck": true,
-    "experimentalDecorators": true,
-    "rewriteRelativeImportExtensions": true
-  },
+  "extends": "@adonisjs/tsconfig/tsconfig.app.json",
   "include": ["consumer.ts"]
 }
