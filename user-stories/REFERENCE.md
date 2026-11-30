@@ -5,7 +5,7 @@ Package source baseline `43175a690a75b2a9dab85a2cf736b3bb41a409cd` (0.5.0). Test
 ## Actors and boundaries
 
 - **operation caller**: host application code that has already authenticated an actor and scope, constructs an `Operation`, passes the client's `commandId` and `requestKey`, and maps package errors to a response. The package provides no UI or routes.
-- **Operation callbacks**: host callbacks in three roles. The transactional authorisation callbacks `authorizeAccess` (every call), `authorizeReplay` (replays) and `authorizeExecute` (fresh reservations) receive `{ actorId, scopeId, payload, trx }`; replay also receives a separate parsed result, and execute authorisation receives the parsed authorisation; `parseAuthorization` is fresh-only parsing of the client's opaque authorisation, synchronous and without the transaction; `work(context, authorization)` is the write, on fresh reservations only. The parser receives only raw `authorization`, not the context or transaction. The transactional callbacks and `work` must be database-only, and every callback must be safe to rerun when a transaction owner retries its callback.
+- **Operation callbacks**: host callbacks in three roles. The transactional authorisation callbacks `authorizeAccess` (every call), `authorizeReplay` (replays) and `authorizeExecute` (fresh reservations) receive `{ actorId, scopeId, payload, trx }` with a frozen canonical JSON payload snapshot; replay also receives a separate parsed result, and execute authorisation receives the parsed authorisation; `parseAuthorization` is fresh-only parsing of the client's opaque authorisation, synchronous and without the transaction; `work(context, authorization)` is the write, on fresh reservations only. The parser receives only raw `authorization`, not the context or transaction. The transactional callbacks and `work` must be database-only, and every callback must be safe to rerun when a transaction owner retries its callback.
 - **Transaction owner**: either `requestDeduplicator.execute`, which owns one transaction and does not retry, or the host/Account Kit using `executeIn` in its existing transaction.
 - **Operator**: configures the receipts migration and SQLite connection/pool and chooses receipt retention.
 
@@ -23,7 +23,7 @@ For retry decisions distinguish an [identity conflict](../tests/identity.spec.ts
 
 ## Canonical JSON depth
 
-The serializer starts at depth 0 and refuses any value at depth 33 or deeper. Scope and payload share a wrapper object, so both start at depth 1. The result starts at depth 0. Scope or payload over the limit raises `E_INVALID_COMMAND_VALUE` before authorisation. An over-depth result raises `E_INVALID_COMMAND_RESULT` inside the operation savepoint. [Serializer and refusal paths](../src/receipts.ts)
+The serializer starts at depth 0 and refuses any value at depth 33 or deeper. Payloads start at depth 1 to match the receipt hash wrapper, which contains both the payload and the scope string. Results start at depth 0. An over-depth payload raises `E_INVALID_COMMAND_VALUE` before authorisation. An over-depth result raises `E_INVALID_COMMAND_RESULT` inside the operation savepoint. [Canonical serializer](../src/canonical_json.ts) · [Receipt limits](../README.md#receipt-limits)
 
 ## Availability
 

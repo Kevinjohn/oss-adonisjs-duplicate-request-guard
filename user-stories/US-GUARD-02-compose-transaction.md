@@ -11,7 +11,7 @@ As a transaction owner, I want a deduplicated operation to share my transaction 
 
 ## Acceptance criteria
 
-- Inputs: `trx` (required; must be a transaction client on a supported connection), `operation` (an `Operation`), and `input` (`ExecuteInput`: `actorId`, `scopeId`, `payload`, `requestIdentity` (`commandId` and `requestKey`), optional `authorization`). Returns `Promise<Outcome<Result>>`, that is `{ replayed, result }`.
+- Inputs: `trx` (required; must be a transaction client on a supported connection), `operation` (an `Operation`), and `input` (`ExecuteInput`: `actorId`, `scopeId`, `payload`, `requestIdentity` (`commandId` and `requestKey`), optional `authorization`). An optional fourth argument sets host [receipt limits](../README.md#receipt-limits). Returns `Promise<Outcome<Result>>`, that is `{ replayed, result }`.
 - `execute` rejects transaction clients; `executeIn` rejects non-transaction clients (`InvalidArgumentsException`). Calling `execute` with a base connection inside another transaction is not detected as such and can instead time out acquiring the only pooled connection.
 - After validation, each operation opens a savepoint on the caller transaction; nested `executeIn` is supported from the innermost operation authorisation callbacks/work.
 - Sibling calls, calls with lost async context and calls from a parent that has already returned fail immediately with `E_CONCURRENT_OPERATION`. A late nested call from a still-innermost closing or aborted frame, or a parent finishing with an open nested operation, fails with `E_UNAWAITED_NESTED_OPERATION`. Parent unwinding marks every open descendant aborted and waits for its children to settle before rollback. It observes each aborted promise, including a grandchild that settles before its own parent unwinds. Awaiting an aborted call still rejects. A dropped failure that settled without an ancestor abort remains unhandled. A child that never settles keeps the parent waiting.
@@ -45,7 +45,7 @@ flowchart TD
     A["executeIn(trx, operation, input)"] --> B["#executeInTransaction requires transaction and supported connection"]
     B -->|Invalid owner or connection| X["Reject before claiming frame"]
     B --> C["OperationFrameTracker.claim claims frame synchronously"]
-    C --> V["Capture input; bind live driver; no-op UPDATE; validate identity and payload"]
+    C --> V["Validate identity and snapshot payload; bind live driver; take writer lock; verify receipt indexes"]
     V -->|Error before savepoint| Z["Propagate; release frame"]
     V --> D["SAVEPOINT; authorizeAccess; reserve and execute/replay (US-GUARD-01)"]
     D -->|SAVEPOINT creation fails| Z
@@ -58,4 +58,4 @@ flowchart TD
     C -->|Sibling, lost context or late child| H["Concurrency or unawaited error immediately"]
 ```
 
-**Code references:** [executeIn](../src/receipts.ts#L539), [frame admission](../src/operation_frame_tracker.ts#L41), [descendant abort](../src/receipts.ts#L168), [savepoint and nested execution](../src/receipts.ts#L333), [shared execution and replay flow](US-GUARD-01-execute-command.md#code-flow), [Operation](../src/types.ts#L41), [ExecuteInput](../src/types.ts#L56)
+**Code references:** [execution](../src/receipts.ts), [frame admission](../src/operation_frame_tracker.ts#L41), [shared execution and replay flow](US-GUARD-01-execute-command.md#code-flow), [public types](../src/types.ts)
