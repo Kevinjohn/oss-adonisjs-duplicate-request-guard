@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify transaction composition with the published Account Kit 0.12.0 archive.
+
 ## 0.4.0 - 2026-11-29
 
 ### Breaking changes
