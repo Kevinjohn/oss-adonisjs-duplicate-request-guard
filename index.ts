@@ -21,4 +21,5 @@ export type {
   Outcome,
   PruneOptions,
   ReceiptLimits,
+  ReplayRedaction,
 } from './src/types.ts'

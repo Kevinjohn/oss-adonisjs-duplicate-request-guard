@@ -41,7 +41,7 @@ export class InvalidCommandValueException extends Exception {
   }
 }
 
-/** The operation's `work` returned something that is not plain JSON data: a server bug. */
+/** A fresh, stored or redacted result failed validation. */
 export class InvalidCommandResultException extends Exception {
   static code = 'E_INVALID_COMMAND_RESULT'
   static status = 500

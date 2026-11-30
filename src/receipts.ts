@@ -185,18 +185,29 @@ async function abortChildren(frame: Frame) {
   return childRunResults.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
 }
 
-/** The callback input and receipt identity captured synchronously at dispatch. */
-interface AdmittedInput<Payload> extends ExecuteInput<Payload> {
+/** The input and replay policy captured synchronously when the operation starts. */
+interface AdmittedInput<Payload, Result> extends ExecuteInput<Payload> {
   namespace: string
   payloadHash: string
   maxResultBytes: number
+  authorizeReplay: Operation<Payload, undefined, Result>['authorizeReplay']
 }
 
-function snapshotInput<Payload>(
+function snapshotInput<Payload, Authorization, Result>(
   input: ExecuteInput<Payload>,
-  operationName: string,
+  operation: Operation<Payload, Authorization, Result>,
   options: ReceiptLimits
-): AdmittedInput<Payload> {
+): AdmittedInput<Payload, Result> {
+  const { name: operationName, authorizeReplay, replayVisibility } = operation
+  if (
+    authorizeReplay === undefined
+      ? replayVisibility !== 'covered-by-access'
+      : typeof authorizeReplay !== 'function' || replayVisibility !== undefined
+  ) {
+    throw new InvalidArgumentsException(
+      "Operation must define either authorizeReplay or replayVisibility: 'covered-by-access'"
+    )
+  }
   const { maxIdentityBytes, maxPayloadBytes, maxResultBytes } = resolveLimits(options)
   const { actorId, scopeId, payload, requestIdentity } = input
   const commandId = requestIdentity?.commandId
@@ -218,10 +229,11 @@ function snapshotInput<Payload>(
     actorId,
     scopeId,
     payload: parseFrozenJson<Payload>(serializedPayload),
-    requestIdentity: { commandId, requestKey },
+    requestIdentity: Object.freeze({ commandId, requestKey }),
     namespace,
     payloadHash,
     maxResultBytes,
+    authorizeReplay,
     // Authorization stays opaque and lazy until a fresh receipt is reserved.
     get authorization() {
       return input.authorization
@@ -235,7 +247,7 @@ type SchemaVerified = (connection: DriverConnection, version: number) => void
 interface TransactionRunInput<Payload, Authorization, Result> {
   trx: TransactionClientContract
   operation: Operation<Payload, Authorization, Result>
-  admitInput: () => AdmittedInput<Payload>
+  admitInput: () => AdmittedInput<Payload, Result>
   onSchemaVerified?: SchemaVerified
   /** Called with the operation's frame as soon as it is claimed, before any await. */
   onClaimed?: (frame: Frame) => void
@@ -246,7 +258,7 @@ interface ClaimedRunInput<Payload, Authorization, Result> {
   trx: TransactionClientContract
   frame: Frame
   operation: Operation<Payload, Authorization, Result>
-  input: AdmittedInput<Payload>
+  input: AdmittedInput<Payload, Result>
   onSchemaVerified?: SchemaVerified
 }
 
@@ -481,9 +493,25 @@ class RequestDeduplicator {
       }
       if (row.state !== 'completed') throw new E_DUPLICATE_REQUEST_IN_PROGRESS()
       this.#assertLive(frame)
-      // The authorisation callback gets its own copy: whatever it does to it, the caller receives the stored result.
-      const result = parseStoredResult<Result>(row.result, maxResultBytes)
-      await operation.authorizeReplay?.(context, JSON.parse(row.result) as Result)
+      let result = parseStoredResult<Result>(row.result, maxResultBytes)
+      // Only an explicit redaction can replace the original result.
+      const redaction = await input.authorizeReplay?.call(
+        operation,
+        context,
+        JSON.parse(row.result) as Result,
+        input.requestIdentity
+      )
+      if (redaction !== undefined) {
+        this.#assertLive(frame)
+        if (typeof redaction !== 'object' || redaction === null || redaction.action !== 'redact') {
+          throw new InvalidArgumentsException(
+            'authorizeReplay must return a redaction or undefined'
+          )
+        }
+        result = JSON.parse(
+          serializeCanonicalJson(redaction.result, maxResultBytes, refuseResult)
+        ) as Result
+      }
       frame.closing = true
       internalHooks.emitClosing()
       return { replayed: true, result }
@@ -554,10 +582,10 @@ class RequestDeduplicator {
 
   /**
    * Runs one operation inside a transaction the host owns (for example Account Kit `withCurrent`).
-   * Validates identity, the payload snapshot and the receipt schema before authorizeAccess. Then
-   * reserves the receipt and runs authorizeReplay or parseAuthorization, authorizeExecute, work and
-   * completion. Callbacks and receipt writes share a savepoint, so a failed result validation rolls
-   * back the work even if the host catches the error and commits.
+   * Validates the replay policy, identity, payload snapshot and receipt schema before authorizeAccess.
+   * Then reserves the receipt and applies the replay policy or runs parseAuthorization,
+   * authorizeExecute, work and completion. Callbacks and receipt writes share a savepoint, so a
+   * failed result validation rolls back the work even if the host catches the error and commits.
    * Await it before issuing any other query on `trx`.
    *
    * @example
@@ -577,7 +605,7 @@ class RequestDeduplicator {
     const run = this.#executeInTransaction({
       trx,
       operation,
-      admitInput: () => snapshotInput(input, operation.name, limits),
+      admitInput: () => snapshotInput(input, operation, limits),
       onClaimed: (frame) => {
         claimed = frame
       },
@@ -590,8 +618,8 @@ class RequestDeduplicator {
 
   /**
    * Managed owner: opens and commits its own transaction, once. It does not retry. Do not call it
-   * inside another transaction owner, and do not wrap it in a retrier. Identity and payload limits
-   * are checked before opening the transaction.
+   * inside another transaction owner, and do not wrap it in a retrier. The replay policy,
+   * identity and payload limits are checked before opening the transaction.
    *
    * @example
    * ```ts
@@ -612,7 +640,7 @@ class RequestDeduplicator {
       )
     }
     this.assertSupportedConnection(client)
-    const admitted = snapshotInput(input, operation.name, limits)
+    const admitted = snapshotInput(input, operation, limits)
     let verifiedSchema!: { connection: DriverConnection; version: number }
     const outcome = await client.transaction((trx) =>
       this.#executeInTransaction({

@@ -39,6 +39,7 @@ test.group('identity, ordering and retention rules', () => {
         { actorId: string; scopeId: string }
       > = {
         name: 'notes.dispatch',
+        replayVisibility: 'covered-by-access',
         parseAuthorization: () => undefined,
         authorizeAccess({ actorId, scopeId }) {
           accessIdentities.push({ actorId, scopeId })
@@ -169,6 +170,7 @@ test.group('identity, ordering and retention rules', () => {
         {
           name: 'notes.without-parser',
           authorizeAccess: operation.authorizeAccess,
+          replayVisibility: 'covered-by-access',
           work: () => null,
         },
         adapter
@@ -412,6 +414,7 @@ test.group('identity strings', () => {
     const operation = {
       name: 'ids.\uDC00',
       authorizeAccess() {},
+      replayVisibility: 'covered-by-access' as const,
       work: () => ({ n: ++works, echo: 'r\uDBFF' }),
     }
     const request = {

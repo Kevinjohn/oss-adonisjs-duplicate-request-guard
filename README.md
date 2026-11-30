@@ -8,8 +8,8 @@
 > GitHub releases; not published to npm.
 
 Transactional request deduplication (idempotency) for AdonisJS 7 and Lucid 22 on SQLite: run a
-mutating request once, and return its original result when a double-click or network retry sends the
-same request again.
+mutating request once, and replay the result under the operation's visibility policy when a
+double-click or network retry sends the same request again.
 
 Most idempotency middleware stores keys in Redis or a separate table outside the database
 transaction — which leaves a gap where the write commits but the receipt does not (or vice versa).
@@ -22,9 +22,9 @@ application writes, so failed work leaves no receipt behind and retries run clea
   Lucid transaction and savepoint as `work`.
 - **Composes with existing transactions.** Use `execute()` when the package owns the transaction, or
   `executeIn(trx, ...)` inside an outer transaction (such as Account Kit's `withCurrent`).
-- **Separate fresh and replay authorisation.** `authorizeAccess` runs on every call; optional
-  `authorizeReplay` re-checks visibility before returning a stored receipt, while
-  `parseAuthorization` + `authorizeExecute` run only on fresh execution (for single-use proofs).
+- **Explicit replay visibility.** `authorizeAccess` runs on every call. Each operation chooses
+  whether it covers replay visibility or needs a separate `authorizeReplay` check.
+  `parseAuthorization` and `authorizeExecute` run only on fresh execution.
 - **Scoped per actor and operation.** A reused `commandId` or `requestKey` finds a receipt in the
   namespace for that actor and operation name. The hash covers `scopeId` and the payload, so changing
   the scope or payload while reusing either identifier conflicts.
@@ -52,6 +52,9 @@ incompatible, execution throws `E_RECEIPT_SCHEMA` before calling `authorizeAcces
 For `0.3.1` and earlier under the old package name, see the
 [v0.3.1 README](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.3.1/README.md).
 
+The usage below includes the upcoming replay visibility requirement. For the API installed by the
+commands above, see the [v0.6.0 README](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.6.0/README.md).
+
 ## Receipt limits
 
 Identity fields (`commandId`, `requestKey`, `scopeId`, and the encoded operation/actor tuple) each
@@ -62,6 +65,7 @@ allow up to 1,024 UTF-8 bytes by default. Canonical JSON payloads and results ea
 Identity and payload limits apply before the guard takes SQLite's writer lock. An oversized fresh
 result rolls back both the receipt and work. An oversized stored result fails replay before
 `authorizeReplay` and leaves the receipt available for a retry with a sufficient result limit.
+Redacted results must fit the same result limit.
 
 ## Usage
 
@@ -71,6 +75,7 @@ import { requestDeduplicator, type Operation } from '@kevinjohn/adonisjs-request
 
 const createNote: Operation<{ body: string }, undefined, { noteId: number }> = {
   name: 'notes.create',
+  replayVisibility: 'covered-by-access',
   authorizeAccess: async ({ trx, actorId }) => {
     const user = await trx.from('users').where('id', actorId).first()
     if (!user) throw new Error('User no longer exists')
@@ -94,9 +99,31 @@ return requestDeduplicator.execute(db.connection(), createNote, input, limits)
 
 The first call returns `{ result: { noteId }, replayed: false }`; a retry with the same identity,
 scope and payload returns `{ result: { noteId }, replayed: true }` without inserting a second row.
-Order of execution:
-`authorizeAccess` → reserve → replay (`authorizeReplay`) or fresh (`parseAuthorization` →
-`authorizeExecute` → `work` → complete).
+After `authorizeAccess`, the guard attempts to reserve a receipt. A matching completed receipt
+uses the replay policy. A fresh reservation runs `parseAuthorization` → `authorizeExecute` →
+`work` → complete.
+
+## Replay visibility
+
+Every `Operation` passed to `execute` or `executeIn` must select exactly one replay policy.
+Missing or invalid policies throw `InvalidArgumentsException` before any host callback runs.
+
+- Set `replayVisibility: 'covered-by-access'` if passing `authorizeAccess` means the actor can
+  read the entire stored result now.
+- Define `authorizeReplay(context, result, requestIdentity)` when object or field visibility needs
+  a separate check. Use `context.trx` to read current permissions. The callback receives a copy
+  of the stored result and the matched command ID and request key.
+
+An `authorizeReplay` callback can complete without returning a value to allow the original
+result, return `{ action: 'redact', result: replacement }` to return a replacement for this replay,
+or throw the host's access exception to deny it. The replacement must match the operation's
+`Result` type and satisfy the plain JSON and byte limits. The receipt retains its original result.
+
+When upgrading an operation that previously omitted `authorizeReplay`, choose a policy based
+on its current access checks. Existing `authorizeReplay(context, result)` callbacks can keep
+their parameters and continue to allow by returning nothing or deny by throwing. Return values
+other than a redaction or `undefined` now throw `InvalidArgumentsException`. Existing receipts
+support the new policies without a database migration.
 
 ## Contracts
 

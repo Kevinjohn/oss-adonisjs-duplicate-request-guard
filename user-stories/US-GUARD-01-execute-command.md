@@ -19,12 +19,12 @@ As an operation caller, I want to reuse the same operation identity on retries s
 | `authorization`                                           | Opaque optional input        | Parsed only for fresh reservations when `parseAuthorization` exists; omitted parser supplies `undefined`. A non-optional `Authorization` type requires a parser in the public `Operation` type.      |
 | `limits`                                                  | Optional fourth argument     | `ReceiptLimits` sets the [UTF-8 byte bounds](../README.md#receipt-limits). The defaults are 1,024 bytes per identity field and 65,536 bytes each for payload and result.                             |
 
-- The package validates the identity and takes a frozen canonical JSON payload snapshot before acquiring SQLite's writer lock. `authorizeAccess` runs after verifying the required receipt indexes and before reservation.
+- The package validates the replay policy and identity and takes a frozen canonical JSON payload snapshot before acquiring SQLite's writer lock. `authorizeAccess` runs after verifying the required receipt indexes and before reservation.
 - The package uses the same canonical hash as earlier releases. Requests and saved results still have to fall within the configured byte limits.
-- `Operation` requires `name`, `authorizeAccess`, and `work`; omitted execute/replay authorisation callbacks allow their respective path. Use only the provided `trx` for database changes.
+- `Operation` requires `name`, `authorizeAccess`, `work`, and one [replay policy](../README.md#replay-visibility). Omitting `authorizeExecute` allows fresh execution after access authorisation and parsing. Use only the provided `trx` for database changes.
 - A fresh reservation calls `parseAuthorization(raw)` when present, then `authorizeExecute(context, authorization)` when present, then `work(context, authorization)`. Context contains `actorId`, `scopeId`, the frozen `payload` snapshot and `trx`. The parser receives only `raw`. The package stores a plain JSON result within the depth and byte limits in the same transaction and returns the original value with `replayed: false`. `execute` opens one transaction and does not retry automatically.
 - Within the receipt namespace, reusing a command ID or request key finds an existing receipt. A mismatch in either value, scope, or payload reports a conflict.
-- A matching completed receipt returns the stored JSON-equal result with `replayed: true` after the result passes the byte limit and replay authorisation, if configured. Any matching receipt whose state is not completed reports that the operation is in progress, including re-entry from `work` or `authorizeExecute` with the same `trx` and matching values.
+- A matching completed receipt passes the result byte limit and [replay policy](US-GUARD-03-authorize-replay.md) before returning the original or redacted result with `replayed: true`. Any matching receipt whose state is not completed reports that the operation is in progress, including re-entry from `work` or `authorizeExecute` with the same `trx` and matching values.
 - A fresh-path failure after the savepoint opens triggers rollback of its receipt and writes. If SQLite already ended the transaction, savepoint cleanup can fail; the original error is preserved and the host must abandon that transaction ([US-GUARD-06](US-GUARD-06-recover-transaction.md)).
 - Non-JSON values (including cycles, dates, non-finite numbers, symbols and class instances) are refused; `-0` replays as `0`.
 
@@ -88,7 +88,7 @@ flowchart TD
     G -->|No matching row| S["E_RECEIPT_SCHEMA"]
     S --> Y
     G -->|Mismatch or pending| X["conflict or in-progress error"]
-    G -->|Completed and matching| L["Validate stored result size; authorizeReplay if provided; build replayed=true outcome"]
+    G -->|Completed and matching| L["Validate stored result and apply replay policy (US-GUARD-03)"]
     F -->|Yes| H["parseAuthorization (fresh-only parsing); authorizeExecute (transactional authorisation callback); work (the operation)"]
     H --> I["Validate and serialise work result; completeReceipt requires one pending row"]
     I --> J["Build replayed=false outcome"]

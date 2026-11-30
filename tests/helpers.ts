@@ -109,7 +109,7 @@ export function makeNoteOperation() {
     const row = await trx.from('memberships').where({ scope_id: scopeId, user_id: actorId }).first()
     return row?.role
   }
-  const operation: Operation<Payload, Auth, Result> = {
+  const operation = {
     name: 'notes.add',
     async authorizeAccess(context) {
       calls.access++
@@ -148,7 +148,7 @@ export function makeNoteOperation() {
       await hooks.afterWork?.(context)
       return { noteId: Number(id) }
     },
-  }
+  } satisfies Operation<Payload, Auth, Result>
   return { operation, calls, hooks }
 }
 

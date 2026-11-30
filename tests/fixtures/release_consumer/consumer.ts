@@ -43,6 +43,7 @@ export async function verifyInference(
     {
       name: 'current.inferred',
       authorizeAccess() {},
+      replayVisibility: 'covered-by-access',
       parseAuthorization: () => 'proof',
       work({ payload }, proof) {
         // @ts-expect-error The inferred proof must not be any.
@@ -94,7 +95,7 @@ try {
   let fresh = 0
   let access = 0
   let replay = 0
-  const operation: Operation<{ body: string }, string, { noteId: number }> = {
+  const operation = {
     name: 'notes.create',
     authorizeAccess() {
       access++
@@ -113,10 +114,9 @@ try {
       assert.equal(proof, 'host-validated proof')
       return { noteId: ++fresh }
     },
-  }
+  } satisfies Operation<{ body: string }, string, { noteId: number }>
   const oldOperation: OldOperation<{ body: string }, string, { noteId: number }> = operation
-  const subpathOperation: SubpathOperation<{ body: string }, string, { noteId: number }> =
-    oldOperation
+  const subpathOperation: SubpathOperation<{ body: string }, string, { noteId: number }> = operation
   const input: ExecuteInput<{ body: string }> = {
     actorId: 'authenticated-actor',
     scopeId: 'host-authorized-scope',

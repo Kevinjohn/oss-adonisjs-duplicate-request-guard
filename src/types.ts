@@ -20,8 +20,6 @@ interface OperationCallbacks<Payload, Authorization, Result> {
   name: string
   /** Runs after input and receipt schema validation, before reservation. Throw to deny. */
   authorizeAccess(context: OperationContext<Payload>): Promise<void> | void
-  /** Runs on every replay, with the stored result. Omitted means allow the replay. */
-  authorizeReplay?(context: OperationContext<Payload>, result: Result): Promise<void> | void
   /** Transactional authorisation on fresh reservations only, after parsing. Omitted means allow. */
   authorizeExecute?(
     context: OperationContext<Payload>,
@@ -32,18 +30,71 @@ interface OperationCallbacks<Payload, Authorization, Result> {
 }
 
 /**
+ * A replacement for this replay's result. It must satisfy the operation's JSON result contract.
+ *
+ * @example
+ * ```ts
+ * const redaction: ReplayRedaction<{ id: string; label: string | null }> = {
+ *   action: 'redact',
+ *   result: { id: 'item-1', label: null },
+ * }
+ * ```
+ */
+export interface ReplayRedaction<Result> {
+  action: 'redact'
+  result: Result
+}
+
+type ReplayPolicy<Payload, Result> =
+  | {
+      /**
+       * Runs on each matching replay with a copy of the stored result and the matched identity.
+       * Return nothing to allow the original result, return a redaction, or throw to deny.
+       */
+      authorizeReplay(
+        context: OperationContext<Payload>,
+        result: Result,
+        requestIdentity: Readonly<RequestIdentity>
+      ): Promise<void | ReplayRedaction<Result>> | void | ReplayRedaction<Result>
+      replayVisibility?: never
+    }
+  | {
+      /** Attest that current access authorisation covers every field of the stored result. */
+      replayVisibility: 'covered-by-access'
+      authorizeReplay?: never
+    }
+
+/**
  * One deduplicated operation. The authorisation callbacks (`authorizeAccess`, `authorizeReplay`,
  * `authorizeExecute`) and the write (`work`) run in the transaction; they must be database-only
  * and safe to rerun: a transaction owner may roll back and call them again. `parseAuthorization`
  * runs synchronously on fresh reservations only, gets no transaction, and turns the client's opaque
  * authorisation into the value `authorizeExecute` and `work` receive. It may be omitted when
  * Authorization includes undefined.
+ *
+ * Choose exactly one replay policy. Use `replayVisibility: 'covered-by-access'` when
+ * `authorizeAccess` covers the entire result, or define `authorizeReplay` to check finer visibility.
+ *
+ * @example
+ * ```ts
+ * const operation: Operation<{ id: string }, undefined, { id: string; label: string | null }> = {
+ *   name: 'items.rename',
+ *   authorizeAccess: checkItemAccess,
+ *   authorizeReplay: async (context, result) => {
+ *     if (!(await canReadLabel(context))) {
+ *       return { action: 'redact', result: { ...result, label: null } }
+ *     }
+ *   },
+ *   work: renameItem,
+ * }
+ * ```
  */
 export type Operation<Payload, Authorization, Result> = OperationCallbacks<
   Payload,
   Authorization,
   Result
 > &
+  ReplayPolicy<Payload, Result> &
   (undefined extends Authorization
     ? { parseAuthorization?(raw: unknown): Authorization }
     : { parseAuthorization(raw: unknown): Authorization })
@@ -73,14 +124,14 @@ export interface ReceiptLimits {
   maxIdentityBytes?: number
   /** Maximum UTF-8 bytes in the canonical JSON payload. Default 65536. */
   maxPayloadBytes?: number
-  /** Maximum UTF-8 bytes in a fresh or stored JSON result. Default 65536. */
+  /** Maximum UTF-8 bytes in a fresh result, stored result, or replay redaction. Default 65536. */
   maxResultBytes?: number
 }
 
 /**
- * `result` is the value `work` returned. It must be plain JSON data (anything else is refused with
- * E_INVALID_COMMAND_RESULT), so a replay, which parses the stored JSON, returns a JSON-equal value:
- * the same data, except that -0 comes back as 0.
+ * A fresh outcome contains the value `work` returned. A replay contains the stored JSON result
+ * or the replacement selected by `authorizeReplay`. Each result must be plain JSON data
+ * (otherwise E_INVALID_COMMAND_RESULT is thrown). JSON replay represents -0 as 0.
  */
 export interface Outcome<Result> {
   replayed: boolean

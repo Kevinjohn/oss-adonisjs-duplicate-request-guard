@@ -112,6 +112,7 @@ test('configure publishes the receipts migration once, and it works', async ({ a
     const operation = {
       name: 'setup.check',
       authorizeAccess() {},
+      replayVisibility: 'covered-by-access' as const,
       work: () => ({ created: true }),
     }
     const input = makeOperationInput(1)
