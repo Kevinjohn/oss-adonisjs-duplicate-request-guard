@@ -1,0 +1,133 @@
+name: security
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan commits with Gitleaks
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            'https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz' \
+            --output "$archive"
+          printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+
+          scan_dir=$(mktemp -d "$RUNNER_TEMP/secret-scan.XXXXXX")
+          printf '[extend]\nuseDefault = true\n' > "$scan_dir/default.toml"
+          range=HEAD
+          baseline_ref=HEAD
+          if [[ -n "$PR_BASE" ]]; then
+            range="--diff-merges=first-parent $PR_BASE..$PR_HEAD"
+            baseline_ref="$PR_BASE"
+          fi
+          if git cat-file -e "$baseline_ref:.gitleaksignore" 2>/dev/null; then
+            git show "$baseline_ref:.gitleaksignore" > "$scan_dir/.gitleaksignore"
+          fi
+          {
+            printf '### Gitleaks 8.30.1\n\n'
+            printf 'Checked out commit: %s\n\n' "$GITHUB_SHA"
+            printf 'Scanned history: %s\n\n' "$range"
+          } >> "$GITHUB_STEP_SUMMARY"
+          "$RUNNER_TEMP/gitleaks" git --log-opts="$range" --redact=100 --no-banner --no-color \
+            --config "$scan_dir/default.toml" --gitleaks-ignore-path "$scan_dir" --ignore-gitleaks-allow \
+            "$(git rev-parse --absolute-git-dir)"
+
+  dependencies:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Audit production and full lockfile graphs
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Audit lockfiles in isolation so repository package-manager settings cannot alter the scan.
+          audit_dir=$(mktemp -d "$RUNNER_TEMP/dependency-audit.XXXXXX")
+          git show HEAD:pnpm-lock.yaml > "$audit_dir/pnpm-lock.yaml"
+          base_dir=
+          if [[ -n "$PR_BASE" ]] && ! git diff --quiet "$PR_BASE" HEAD -- pnpm-lock.yaml; then
+            base_dir=$(mktemp -d "$RUNNER_TEMP/audit-base.XXXXXX")
+            git show "$PR_BASE:pnpm-lock.yaml" > "$base_dir/pnpm-lock.yaml"
+          fi
+
+          node --input-type=module - "$audit_dir" "$base_dir" <<'JS'
+          import { spawnSync } from 'node:child_process'
+          import { appendFileSync } from 'node:fs'
+
+          const [headDirectory, baseDirectory] = process.argv.slice(2)
+          const isPullRequest = Boolean(process.env.PR_BASE)
+          const severe = new Set(['high', 'critical'])
+
+          function audit(directory, scope) {
+            const args = ['pnpm@11.23.0', 'audit', '--json', '--audit-level', 'low', ...scope]
+            const result = spawnSync('corepack', args, { cwd: directory, encoding: 'utf8' })
+            if (result.error || ![0, 1].includes(result.status)) {
+              throw new Error('pnpm audit did not complete', { cause: result.error })
+            }
+            const report = JSON.parse(result.stdout)
+            if (report.error || !report.metadata?.vulnerabilities || !report.advisories) {
+              throw new Error('pnpm audit did not return advisory results')
+            }
+            const advisories = Object.values(report.advisories)
+            if (result.status === 1 && advisories.length === 0) {
+              throw new Error('pnpm audit failed without advisory results')
+            }
+            return advisories
+          }
+
+          const key = (advisory) => `${advisory.module_name}:${advisory.github_advisory_id ?? advisory.id}`
+          const lines = ['### Dependency audit (pnpm 11.23.0)', '', `Commit: \`${process.env.GITHUB_SHA}\``, '']
+          let failed = false
+          for (const [name, scope] of [['Production', ['--prod']], ['Full', []]]) {
+            const advisories = audit(headDirectory, scope)
+            const base = baseDirectory ? audit(baseDirectory, scope) : advisories
+            const known = new Set(base.map(key))
+            const added = isPullRequest ? advisories.filter((entry) => !known.has(key(entry))) : []
+            const actionable = isPullRequest ? added : advisories
+            const severeCount = actionable.filter((entry) => severe.has(entry.severity)).length
+            if (name === 'Production' && severeCount > 0) failed = true
+
+            lines.push(`#### ${name} graph`, '', `${advisories.length} advisories${isPullRequest ? `, ${added.length} new relative to the PR base` : ''}.`, '')
+            for (const entry of advisories) {
+              lines.push(`- ${entry.severity} · ${entry.module_name} · ${entry.github_advisory_id ?? entry.id}`)
+            }
+            lines.push('')
+          }
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n'))
+          if (failed) {
+            console.error('High or critical advisories found in the applicable production dependency scope.')
+            process.exitCode = 1
+          }
+          JS
