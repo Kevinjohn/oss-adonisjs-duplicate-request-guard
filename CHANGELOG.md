@@ -11,6 +11,7 @@
 
 ### Changed
 
+- Verify transaction composition with the published Account Kit 0.12.0 archive.
 - Align the isolated release consumer fixture (`tests/fixtures/release_consumer`) with
   `@adonisjs/tsconfig/tsconfig.app.json`.
 - Clarify `E_DUPLICATE_REQUEST_IN_PROGRESS` wording in `README.md` to match the implementation.
