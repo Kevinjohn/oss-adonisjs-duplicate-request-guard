@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.0 - 2026-11-30
+
 ### Fixed
 
 - Cap canonical JSON serialization recursion depth at 32 levels so deeply nested payloads and
