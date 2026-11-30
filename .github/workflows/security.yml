@@ -38,7 +38,8 @@ jobs:
 
           scan_dir=$(mktemp -d "$RUNNER_TEMP/secret-scan.XXXXXX")
           printf '[extend]\nuseDefault = true\n' > "$scan_dir/default.toml"
-          range=HEAD
+          # Include merge-only changes without repeating the patches of clean merges.
+          range="--diff-merges=remerge HEAD"
           baseline_ref=HEAD
           if [[ -n "$PR_BASE" ]]; then
             range="--diff-merges=first-parent $PR_BASE..$PR_HEAD"
