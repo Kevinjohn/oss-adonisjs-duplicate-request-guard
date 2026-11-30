@@ -19,7 +19,7 @@ As a transaction owner, I want a deduplicated operation to share my transaction 
 - Original SQLite transaction-abort errors propagate; failed savepoint cleanup is attached as `cause` when possible.
 - Host queries issued on `trx` while an operation is open are inside its savepoint and roll back if that operation fails.
 
-- A savepoint success remains provisional until the host commits. If Account Kit reruns its transaction after a busy error, even a completed reservation in the rolled-back attempt runs fresh. The package development dependency is Account Kit 0.11.0. [Package configuration](../package.json) · [Host integration evidence](../tests/kit.spec.ts) If the underlying transaction ends unexpectedly, follow [US-GUARD-06](US-GUARD-06-recover-transaction.md).
+- A savepoint success remains provisional until the host commits. Schema verification inside a caller-owned transaction is never saved to the committed-schema cache. If Account Kit reruns its transaction after a busy error, even a completed reservation in the rolled-back attempt runs fresh. See the [host integration coverage](../tests/kit.spec.ts). If the underlying transaction ends unexpectedly, follow [US-GUARD-06](US-GUARD-06-recover-transaction.md).
 
 ## User flow
 
@@ -42,7 +42,7 @@ Scope: package operation path; caller authentication, HTTP response shaping, and
 
 ```mermaid
 flowchart TD
-    A["executeIn(trx, operation, input)"] --> B["#executeInTransaction requires transaction and supported connection"]
+    A["executeIn(trx, operation, input, limits?)"] --> B["#executeInTransaction requires transaction and supported connection"]
     B -->|Invalid owner or connection| X["Reject before claiming frame"]
     B --> C["OperationFrameTracker.claim claims frame synchronously"]
     C --> V["Validate identity and snapshot payload; bind live driver; take writer lock; verify receipt indexes"]

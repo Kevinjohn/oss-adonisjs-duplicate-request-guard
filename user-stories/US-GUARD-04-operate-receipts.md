@@ -16,7 +16,7 @@ As an application operator, I want to configure the receipt table and a supporte
 - An installed file does not prove storage exists: Lucid must still apply the migration; its down migration drops the receipts table and its replay history.
 - A missing migrations directory counts as no existing migration and the migration is published. Any other read failure of the migrations directory (for example permissions, or a file in its place) stops configure with that error before anything is published; fix the directory and rerun.
 - Configure takes an exclusive publication claim before checking for an existing migration. A simultaneous run fails with a rerun diagnostic; once publication finishes, a rerun preserves the migration. A failed publication releases the claim. The operator may remove a stale empty lock directory only after confirming no configure is still running.
-- The migration creates `request_receipts` with unique operation/command-ID and operation/request-key indexes. Execution verifies both full unique indexes before calling the operation. Missing or incompatible indexes raise `E_RECEIPT_SCHEMA`. An outdated cross-actor unique index can also raise this error if reservation hits it.
+- The migration creates `request_receipts` with unique operation/command-ID and operation/request-key indexes. Each must cover the entire table, use exactly those two key columns and use BINARY collation on both. Execution verifies both before calling the operation. It can reuse verification for the same schema version on the same connection after a successful managed commit. Missing or incompatible indexes raise `E_RECEIPT_SCHEMA`. An outdated cross-actor unique index can also raise this error if reservation hits it.
 - Public operations require better-sqlite3 and pool maximum one (the default). A competing open Lucid connection is refused when another still-open connection to the same resolved database file was registered by an operation or `assertSupportedConnection`; disconnect removes registered owners, and registration prunes closed owners if no event arrived. A disconnect for an already-cleared file entry is harmless. Unregistered external writers, hard-linked paths and `file:` URI filenames are not detected. Each in-memory or blank-filename connection is independent. A file not created yet is identified through its directory's real path; any other failure to resolve the database path (for example a link loop, or a file used as a directory) surfaces as that filesystem error and the path is not registered.
 - The package provides APIs and a migration hook, without mounting HTTP routes or a scheduled cleanup job.
 
@@ -43,7 +43,9 @@ flowchart TD
     M --> F["Host invokes deduplicated operations"]
     F --> G{"Supported connection?"}
     G -->|No| H["Receive dialect or pool/connection error"]
-    G -->|Yes| I["Operations use receipt identities"]
+    G -->|Yes| J{"Both required receipt indexes valid?"}
+    J -->|No| K["Operation reports schema error; correct the table or indexes"]
+    J -->|Yes| I["Operations use receipt identities"]
 ```
 
 ## Code flow
@@ -71,7 +73,10 @@ flowchart TD
     T --> F["Host runs Lucid migration; existing file does not prove application"]
     G["execute, executeIn, pruneReceipts or explicit host boot check"] --> H["assertSupportedConnection"]
     H --> I["Validate dialect and pool; start ConnectionWatcher.watch; for files call WriterRegistry.register"]
-    I -->|Valid| J["Continue to operation"]
+    I -->|Valid| J["Continue to the requested API"]
+    J -->|execute or executeIn| V["ReceiptSchema.lockAndVerify before callbacks"]
+    V -->|Invalid| S["Throw E_RECEIPT_SCHEMA"]
+    V -->|Valid| U["Continue to reservation and execution"]
     I -->|Invalid| Q["RuntimeException"]
     I -->|Database path cannot be inspected| Q2["Filesystem error surfaces unchanged; nothing registered"]
 ```

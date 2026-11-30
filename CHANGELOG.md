@@ -2,10 +2,13 @@
 
 ## Unreleased
 
+## 0.6.0 - 2026-11-30
+
 ### Security
 
-- Verify both full unique receipt indexes before calling host authorisation or work, and recheck
-  when SQLite reports a schema change.
+- Verify both full binary-collated unique receipt indexes before calling host authorisation or
+  work, and recheck when SQLite reports a schema change. Verify custom receipt schemas before
+  upgrading.
 - Hash and pass the same frozen JSON payload snapshot to operation callbacks.
 - Enforce host-configurable UTF-8 size limits for receipt identity, payload and result data.
   Defaults are 1,024 bytes per identity field and 65,536 bytes each for payloads and results.
