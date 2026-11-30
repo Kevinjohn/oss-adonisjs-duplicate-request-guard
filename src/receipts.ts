@@ -27,18 +27,23 @@ export const RECEIPTS_TABLE = 'request_receipts'
 /** The only dialect the package is tested on. Others are refused. */
 const SUPPORTED_DIALECT = 'better-sqlite3'
 
+/** Maximum nesting depth accepted by canonical JSON serialization. */
+const MAX_SERIALIZATION_DEPTH = 32
+
 /**
  * Canonical JSON text for plain JSON data, with object keys sorted. Anything that JSON cannot carry
  * faithfully (undefined, functions, symbols, BigInt, non-finite numbers, Dates, Maps, typed arrays,
- * class instances, sparse arrays, symbol keys, getters and setters, non-enumerable keys, cycles)
- * calls `refuse`, so two different values can
+ * class instances, sparse arrays, symbol keys, getters and setters, non-enumerable keys, cycles,
+ * or nesting deeper than 32 levels) calls `refuse`, so two different values can
  * never share a text and every stored text parses back to an equal value.
  */
 function serializeCanonicalJson(
   value: unknown,
   refuse: () => never,
-  ancestors = new Set<object>()
+  ancestors = new Set<object>(),
+  depth = 0
 ): string {
+  if (depth > MAX_SERIALIZATION_DEPTH) return refuse()
   switch (typeof value) {
     case 'string':
     case 'boolean':
@@ -62,7 +67,7 @@ function serializeCanonicalJson(
     const serializeOwnValue = (key: string | number) => {
       const descriptor = Object.getOwnPropertyDescriptor(value, key)
       if (!descriptor?.enumerable || !('value' in descriptor)) return refuse()
-      return serializeCanonicalJson(descriptor.value, refuse, ancestors)
+      return serializeCanonicalJson(descriptor.value, refuse, ancestors, depth + 1)
     }
     if (Array.isArray(value)) {
       // The indices 0..length-1, each an own data property, plus the intrinsic `length`.

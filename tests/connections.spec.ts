@@ -10,6 +10,7 @@ import { Database } from '@adonisjs/lucid/database'
 import * as api from '../index.ts'
 import { requestDeduplicator } from '../index.ts'
 import { writerRegistry } from '../src/receipts.ts'
+import { WriterRegistry, type LucidConnection } from '../src/writer_registry.ts'
 import {
   addProof,
   createDatabase,
@@ -100,6 +101,23 @@ test.group('shared SQLite file detection', () => {
     db.manager.get('first')?.connection?.removeAllListeners('disconnect')
     await db.manager.close('first')
     assert.doesNotThrow(() => requestDeduplicator.assertSupportedConnection(db.connection()))
+  })
+
+  test('a redundant disconnect event after the file entry was removed is ignored', ({ assert }) => {
+    const registry = new WriterRegistry()
+    let onDisconnect: (() => void) | undefined
+    const connection: LucidConnection = {
+      name: 'sqlite',
+      client: {},
+      once(_event, listener) {
+        onDisconnect = listener
+      },
+    }
+    registry.register('/tmp/redundant-disconnect.sqlite3', connection)
+    assert.isTrue(registry.has('/tmp/redundant-disconnect.sqlite3'))
+    onDisconnect?.()
+    assert.isFalse(registry.has('/tmp/redundant-disconnect.sqlite3'))
+    assert.doesNotThrow(() => onDisconnect?.())
   })
 
   test('a second Database with the same connection name and file is refused', async ({
