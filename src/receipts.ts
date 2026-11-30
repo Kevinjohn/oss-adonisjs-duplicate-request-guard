@@ -140,8 +140,9 @@ export async function completeReceipt(
   const updatedRowCount = Number(
     await trx
       .from(QUALIFIED_RECEIPTS_TABLE)
-      .where('operation', namespace)
-      .where('command_id', commandId)
+      // Use the same binary equality as the unique receipt indexes.
+      .whereRaw('operation COLLATE BINARY = ?', [namespace])
+      .whereRaw('command_id COLLATE BINARY = ?', [commandId])
       .where('state', 'pending')
       .update({ state: 'completed', result: serialized, updated_at: new Date().toISOString() })
   )
@@ -461,12 +462,11 @@ class RequestDeduplicator {
             [2 * maxResultBytes]
           )
         )
-        .where('operation', namespace)
-        .where((query) => {
-          void query
-            .where('command_id', input.requestIdentity.commandId)
-            .orWhere('request_key', input.requestIdentity.requestKey)
-        })
+        .whereRaw('operation COLLATE BINARY = ?', [namespace])
+        .whereRaw('(command_id COLLATE BINARY = ? OR request_key COLLATE BINARY = ?)', [
+          input.requestIdentity.commandId,
+          input.requestIdentity.requestKey,
+        ])
       // The insert lost to a unique index, yet no row in this namespace matches: the table still
       // has a unique index from an older stub (command_id across every actor).
       if (matchingReceipts.length === 0) throw new E_RECEIPT_SCHEMA()

@@ -116,6 +116,68 @@ test.group('receipt schema verification', () => {
     assert.isFalse(fresh.replayed)
   })
 
+  for (const [label, operationName, commandId, requestKey] of [
+    ['operation names', 'Notes.fixture', 'c1', 'k1'],
+    ['command ids', 'notes.fixture', 'C1', 'k2'],
+    ['request keys', 'notes.fixture', 'c2', 'K1'],
+  ] as const) {
+    test(`binary indexes keep case-distinct ${label} separate on NOCASE columns`, async ({
+      assert,
+    }) => {
+      const { client } = await createDatabase()
+      await client.schema.dropTable(RECEIPTS_TABLE)
+      await client.rawQuery(`CREATE TABLE request_receipts (
+        id TEXT PRIMARY KEY,
+        scope_id TEXT NOT NULL,
+        command_id TEXT COLLATE NOCASE NOT NULL,
+        operation TEXT COLLATE NOCASE NOT NULL,
+        request_key TEXT COLLATE NOCASE NOT NULL,
+        payload_hash TEXT NOT NULL,
+        state TEXT NOT NULL,
+        result TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`)
+      await client.rawQuery(`CREATE UNIQUE INDEX ${COMMAND_INDEX}
+        ON request_receipts (operation COLLATE BINARY, command_id COLLATE BINARY)`)
+      await client.rawQuery(`CREATE UNIQUE INDEX ${KEY_INDEX}
+        ON request_receipts (operation COLLATE BINARY, request_key COLLATE BINARY)`)
+
+      const firstInput = { ...makeOperationInput(1), payload: 'first' }
+      const secondInput = {
+        ...firstInput,
+        payload: 'second',
+        requestIdentity: { commandId, requestKey },
+      }
+      const secondOperation: Operation<string, undefined, string> = {
+        name: operationName,
+        authorizeAccess() {},
+        work: ({ payload }) => payload,
+      }
+      const firstOperation: Operation<string, undefined, string> = {
+        name: 'notes.fixture',
+        authorizeAccess() {},
+        async work({ trx, payload }) {
+          // Both receipts are pending when the nested operation completes.
+          const second = await requestDeduplicator.executeIn(trx, secondOperation, secondInput)
+          assert.deepEqual(second, { replayed: false, result: 'second' })
+          return payload
+        },
+      }
+      const first = await requestDeduplicator.execute(client, firstOperation, firstInput)
+      assert.deepEqual(first, { replayed: false, result: 'first' })
+      const secondReplay = await requestDeduplicator.execute(client, secondOperation, secondInput)
+      assert.deepEqual(secondReplay, { replayed: true, result: 'second' })
+      const firstReplay = await requestDeduplicator.execute(client, firstOperation, firstInput)
+      assert.deepEqual(firstReplay, { replayed: true, result: 'first' })
+      const receipts = await listReceipts(client)
+      assert.deepEqual(
+        receipts.map(({ state }) => state),
+        ['completed', 'completed']
+      )
+    })
+  }
+
   test('a rolled-back schema version is never reused as a cached verdict', async ({ assert }) => {
     const { client } = await createDatabase()
     const { operation, calls } = makeTrackedOperation()
