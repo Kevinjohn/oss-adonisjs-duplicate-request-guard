@@ -12,7 +12,7 @@ As an operation caller, I want request deduplication to check current access bef
 ## Acceptance criteria
 
 - Access denial occurs before reservation and does not expose or change a receipt.
-- A matching completed result is returned only after `authorizeReplay` succeeds; if that callback throws, the completed receipt remains available for a later permitted attempt.
+- The saved result must satisfy the [configured byte limit](../README.md#receipt-limits) before `authorizeReplay` runs. The result is returned after that callback succeeds, or after validation if it is omitted. Refusal leaves the completed receipt available.
 - `parseAuthorization` and `authorizeExecute` apply only to a fresh reservation; they are not rerun during replay.
 - Another actor using the same client IDs is in a separate namespace and learns nothing about the first actor’s result.
 
@@ -31,7 +31,9 @@ flowchart TD
     E -->|Conflict or pending| I["Refuse without returning a saved result"]
     E -->|Schema error| I
     E -->|No existing receipt| J["Fresh operation path; see US-GUARD-01"]
-    E -->|Completed and matching| F{"Replay authorisation callback allows or is omitted?"}
+    E -->|Completed and matching| R{"Saved result passes validation?"}
+    R -->|No| G
+    R -->|Yes| F{"Replay authorisation callback allows or is omitted?"}
     F -->|No| G["Refuse; preserve receipt"]
     F -->|Yes| H["Return original result"]
 ```
@@ -42,7 +44,7 @@ Scope: package operation path; caller authentication, HTTP response shaping, and
 
 ```mermaid
 flowchart TD
-    A["execute or executeIn reaches runClaimed through executeInTransaction"] --> V["Bind live driver and take writer lock; validate identity and hash scope/payload"]
+    A["execute or executeIn captures identity and hashes the frozen payload snapshot"] --> V["#runClaimed binds live driver, takes writer lock and verifies receipt indexes"]
     V -->|Error| X["Reject before callback"]
     V --> S2["Open SAVEPOINT"]
     S2 -->|Fails| X
@@ -57,13 +59,15 @@ flowchart TD
     C --> D{"Matches and completed?"}
     D -->|No| E["conflict or in-progress error"]
     E --> Z
-    D -->|Yes| G["authorizeReplay(context, separately parsed result), if provided"]
+    D -->|Yes| R["parseStoredResult checks size and parses value for the caller"]
+    R -->|Refused| Z
+    R --> G["authorizeReplay(context, separately parsed result), if provided"]
     G -->|Throws| Z
-    G --> H["Parse stored result anew; create replayed=true outcome"]
+    G --> H["Return the separately parsed caller result with replayed=true"]
     H --> T["assertSettled; release savepoint; return outcome to owner"]
     T -->|Error| Z
     T -->|Success on execute| O["Lucid commits and returns outcome, or propagates a commit error"]
     T -->|Success on executeIn| P["Return provisional outcome to host transaction owner"]
 ```
 
-**Code references:** [fresh operation flow](US-GUARD-01-execute-command.md#code-flow), [authorisation callback order](../README.md#usage), [replay branch](../src/receipts.ts#L429), [namespace construction](../src/receipts.ts#L352), [refusal rollback](../src/receipts.ts#L378)
+**Code references:** [fresh operation flow](US-GUARD-01-execute-command.md#code-flow), [authorisation callback order](../README.md#usage), [replay branch](../src/receipts.ts#L449), [namespace construction](../src/receipts.ts#L195), [refusal rollback](../src/receipts.ts#L409).

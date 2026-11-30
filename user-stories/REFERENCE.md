@@ -2,6 +2,8 @@
 
 Package source baseline `43175a690a75b2a9dab85a2cf736b3bb41a409cd` (0.5.0). Tests and examples are excluded from source reconciliation.
 
+The audit changes to execution, transaction composition, replay and receipt storage (US-GUARD-01 through US-GUARD-04) were checked at `c9890ef6e1f8ab83492427878cef6af0e5a80edf`.
+
 ## Actors and boundaries
 
 - **operation caller**: host application code that has already authenticated an actor and scope, constructs an `Operation`, passes the client's `commandId` and `requestKey`, and maps package errors to a response. The package provides no UI or routes.
@@ -24,6 +26,8 @@ For retry decisions distinguish an [identity conflict](../tests/identity.spec.ts
 ## Canonical JSON depth
 
 The serializer starts at depth 0 and refuses any value at depth 33 or deeper. Payloads start at depth 1 to match the receipt hash wrapper, which contains both the payload and the scope string. Results start at depth 0. An over-depth payload raises `E_INVALID_COMMAND_VALUE` before authorisation. An over-depth result raises `E_INVALID_COMMAND_RESULT` inside the operation savepoint. [Canonical serializer](../src/canonical_json.ts) · [Receipt limits](../README.md#receipt-limits)
+
+The optional `ReceiptLimits` on `execute` and `executeIn` sets byte bounds for identity data, the canonical payload and both fresh and stored results. See [Receipt limits](../README.md#receipt-limits) for the limit names and defaults. [Input snapshot, replay and completion](../src/receipts.ts)
 
 ## Availability
 

@@ -2,6 +2,8 @@
 
 Source baseline: `43175a690a75b2a9dab85a2cf736b3bb41a409cd` (main; package version 0.5.0). Scope: the current public exports and operation contract, fresh execution and replay, transaction composition, concurrency/nesting failure behaviour, SQLite connection constraints, and pruning. Story status describes availability, not a test result. Tests and examples are outside this source review. Their links identify supporting coverage locations.
 
+The audit changes in US-GUARD-01 through US-GUARD-04 were reviewed at `c9890ef6e1f8ab83492427878cef6af0e5a80edf`.
+
 ## Index
 
 | Story                                             | Action                                             | Status   |

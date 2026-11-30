@@ -17,9 +17,10 @@ As an operation caller, I want to reuse the same operation identity on retries s
 | `requestIdentity.commandId`, `requestIdentity.requestKey` | Operation identity           | Both values are required and must be well-formed Unicode strings. Preserve the command ID and request key together on retries. The operation name and actor define the receipt namespace.            |
 | `payload`                                                 | Operation payload            | Required JSON value; scope and payload are hashed together. Objects must be plain. Arrays and finite numbers are allowed within the [canonical JSON depth limit](REFERENCE.md#canonical-json-depth). |
 | `authorization`                                           | Opaque optional input        | Parsed only for fresh reservations when `parseAuthorization` exists; omitted parser supplies `undefined`. A non-optional `Authorization` type requires a parser in the public `Operation` type.      |
+| `limits`                                                  | Optional fourth argument     | `ReceiptLimits` sets the [UTF-8 byte bounds](../README.md#receipt-limits). The defaults are 1,024 bytes per identity field and 65,536 bytes each for payload and result.                             |
 
 - The package validates the identity and takes a frozen canonical JSON payload snapshot before acquiring SQLite's writer lock. `authorizeAccess` runs after verifying the required receipt indexes and before reservation.
-- The optional fourth argument, `ReceiptLimits`, overrides the [default UTF-8 byte limits](../README.md#receipt-limits) for each identity field, payload and result.
+- The package uses the same canonical hash as earlier releases. Requests and saved results still have to fall within the configured byte limits.
 - `Operation` requires `name`, `authorizeAccess`, and `work`; omitted execute/replay authorisation callbacks allow their respective path. Use only the provided `trx` for database changes.
 - A fresh reservation calls `parseAuthorization(raw)` when present, then `authorizeExecute(context, authorization)` when present, then `work(context, authorization)`. Context contains `actorId`, `scopeId`, the frozen `payload` snapshot and `trx`. The parser receives only `raw`. The package stores a plain JSON result within the depth and byte limits in the same transaction and returns the original value with `replayed: false`. `execute` opens one transaction and does not retry automatically.
 - Within the receipt namespace, reusing a command ID or request key finds an existing receipt. A mismatch in either value, scope, or payload reports a conflict.
@@ -54,7 +55,9 @@ flowchart TD
     H -->|No| I["Attempt rollback; if transaction is lost, abandon it before retry"]
     H -->|Yes| Q{"Result is valid JSON within limits?"}
     Q -->|No| I
-    Q -->|Yes| J{"Managed commit succeeds?"}
+    Q -->|Yes| W{"Receipt completion succeeds?"}
+    W -->|No| I
+    W -->|Yes| J{"Managed commit succeeds?"}
     J -->|Yes| K["Return fresh result"]
     J -->|No| L["Report commit failure; host decides recovery"]
 ```
@@ -65,7 +68,7 @@ Scope: package operation path; caller authentication, HTTP response shaping, and
 
 ```mermaid
 flowchart TD
-    A["execute(client, operation, input)"] --> B["Reject transaction client; assertSupportedConnection"]
+    A["execute(client, operation, input, limits?)"] --> B["Reject transaction client; assertSupportedConnection"]
     B -->|Refused| X2["Propagate error"]
     B --> B2["snapshotInput validates limits and hashes scope and the frozen JSON payload"]
     B2 -->|Invalid input| X2
@@ -93,7 +96,7 @@ flowchart TD
     J --> K
     K --> M["Release frame; Lucid commits managed transaction"]
     M -->|Commit fails| X2
-    M -->|Commit succeeds| O["Return outcome"]
+    M -->|Commit succeeds| O["Remember verified schema version; return outcome"]
     K -->|Release or settlement error| Y
     D2 -->|Error| Y["Abort and await nested children; attempt savepoint rollback; rethrow"]
     X --> Y
@@ -103,4 +106,4 @@ flowchart TD
     Y --> T
 ```
 
-**Code references:** [API](../index.ts), [execution](../src/receipts.ts), [Operation](../src/types.ts)
+**Code references:** [API](../index.ts), [execution](../src/receipts.ts), [receipt schema checks](../src/receipt_schema.ts), [Operation and ReceiptLimits](../src/types.ts).
