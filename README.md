@@ -25,28 +25,31 @@ application writes, so failed work leaves no receipt behind and retries run clea
 - **Separate fresh and replay authorisation.** `authorizeAccess` runs on every call; optional
   `authorizeReplay` re-checks visibility before returning a stored receipt, while
   `parseAuthorization` + `authorizeExecute` run only on fresh execution (for single-use proofs).
-- **Scoped per actor.** `commandId` and `requestKey` are scoped to `(actorId, scopeId, operation)`,
-  so one actor cannot probe or collide with another's receipts.
+- **Scoped per actor and operation.** A reused `commandId` or `requestKey` finds a receipt in the
+  namespace for that actor and operation name. The hash covers `scopeId` and the payload, so changing
+  the scope or payload while reusing either identifier conflicts.
 - **Strict JSON contract.** Plain JSON payloads and results are validated before commit; reusing an
   identity with a different payload throws `E_DUPLICATE_REQUEST_CONFLICT` (409).
 
 ## Install
 
 Requires Node.js 24+, AdonisJS 7, Lucid 22 and a `better-sqlite3` connection configured with
-`pool.max: 1`
+`pool.max: 1`. Ace configure requires `@adonisjs/assembler ^8.6.0` as a host dev dependency
 ([0.5.0 release notes](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/tag/v0.5.0)):
 
 ```sh
 pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.5.0/kevinjohn-adonisjs-request-deduplication-0.5.0.tgz
 node ace configure @kevinjohn/adonisjs-request-deduplication
-node ace migration:run
 ```
 
-`configure` publishes the receipts migration to `app.migrationsPath()`. (For `0.3.1` and earlier
-under the old package name, see the
-[v0.3.1 README](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.3.1/README.md).)
+`configure` publishes the receipts migration to `app.migrationsPath()`, which defaults to
+`database/migrations`. If the Lucid connection sets `migrations.paths`, include the publication
+directory there or move the migration into one of those paths. Then run `node ace migration:run`.
 
-## Quick example
+For `0.3.1` and earlier under the old package name, see the
+[v0.3.1 README](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.3.1/README.md).
+
+## Usage
 
 ```ts
 import db from '@adonisjs/lucid/services/db'
@@ -79,21 +82,26 @@ Order of execution:
 `authorizeAccess` → reserve → replay (`authorizeReplay`) or fresh (`parseAuthorization` →
 `authorizeExecute` → `work` → complete).
 
-## Key boundaries
+## Contracts
 
 - **`better-sqlite3` only, `pool.max: 1`.** Other dialects or multi-connection SQLite pools throw
   `RuntimeException` before querying.
-- **Database writes only inside `work`.** If an email or webhook must survive retries, write an
-  outbox row in `trx` and deliver it asynchronously.
-- **One active operation at a time per transaction.** Always `await executeIn(...)`; concurrent
-  siblings on one `trx` fail fast with `E_CONCURRENT_OPERATION`.
+- **Database-only callbacks.** Authorisation callbacks and `work` may run again if the host
+  retries its transaction. Use the supplied `trx` for database work. For email or webhook delivery,
+  write an outbox row in `trx` and let a separate process deliver it.
+- **Sequence work on the transaction.** Pass the active `trx` to `executeIn(trx, ...)` and await
+  it before issuing any other query on that transaction. A host query issued while the operation
+  is open participates in its savepoint and rolls back if the operation fails. Concurrent
+  siblings on one `trx` fail fast with `E_CONCURRENT_OPERATION`. Await nested calls inside their
+  parent callback too.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
   once clients will no longer retry.
 
 ## Errors
 
 Import `errors` (or named constructors) from `@kevinjohn/adonisjs-request-deduplication`:
-`E_DUPLICATE_REQUEST_CONFLICT` (409), `E_DUPLICATE_REQUEST_IN_PROGRESS` (409),
+`E_DUPLICATE_REQUEST_CONFLICT` (409), `E_DUPLICATE_REQUEST_IN_PROGRESS` (409 for a matching
+unfinished receipt, such as re-entry from an operation callback),
 `E_INVALID_COMMAND_VALUE` (400), `E_CONCURRENT_OPERATION`, `E_UNAWAITED_NESTED_OPERATION`,
 `E_INVALID_COMMAND_RESULT`, `E_RECEIPT_NOT_PENDING`, `E_RECEIPT_SCHEMA`, `E_TRANSACTION_LOST` (500).
 
@@ -101,8 +109,10 @@ Import `errors` (or named constructors) from `@kevinjohn/adonisjs-request-dedupl
 
 - **User stories**: [user-stories/README.md](user-stories/README.md) — source-reviewed transaction
   boundaries, nested savepoints, replay authorisation and Mermaid diagrams.
-- **Design & contracts**: [DECISIONS.md](DECISIONS.md) — SQLite locking, savepoint unwinding and
-  aborted nested operation guarantees.
+- **Transaction guide**: [Compose operations in a transaction](user-stories/US-GUARD-02-compose-transaction.md)
+  covers savepoint unwinding and aborted nested operations. The
+  [tagged v0.5.0 guide](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.5.0/README.md#contracts)
+  documents SQLite writer locking.
 - **Runnable example**: [API notes controller](https://github.com/Kevinjohn/oss-adonisjs-starter-examples/blob/v0.18.0/apps/api/app/controllers/notes_controller.ts)
   in [Starter Examples](https://github.com/Kevinjohn/oss-adonisjs-starter-examples).
 - **Project files**: [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md),
