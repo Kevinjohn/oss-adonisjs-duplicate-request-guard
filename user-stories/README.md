@@ -1,6 +1,6 @@
 # User story catalogue
 
-Source baseline: `bd4f23ddd66740c9c16e28df5ec360d96d884bce` (main; package version 0.3.1). Scope: the current public exports and operation contract, fresh execution and replay, transaction composition, concurrency/nesting failure behaviour, SQLite connection constraints, and pruning. Story status describes availability, not a test result. Test links identify supporting coverage, not a runtime result.
+Source baseline: `43175a690a75b2a9dab85a2cf736b3bb41a409cd` (main; package version 0.5.0). Scope: the current public exports and operation contract, fresh execution and replay, transaction composition, concurrency/nesting failure behaviour, SQLite connection constraints, and pruning. Story status describes availability, not a test result. Tests and examples are outside this source review. Their links identify supporting coverage locations.
 
 ## Index
 

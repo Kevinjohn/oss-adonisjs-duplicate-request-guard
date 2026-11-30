@@ -19,7 +19,7 @@ As a transaction owner, I want a deduplicated operation to share my transaction 
 - Original SQLite transaction-abort errors propagate; failed savepoint cleanup is attached as `cause` when possible.
 - Host queries issued on `trx` while an operation is open are inside its savepoint and roll back if that operation fails.
 
-- A savepoint success remains provisional until the host commits. If Account Kit reruns its transaction after a busy error, even a completed reservation in the rolled-back attempt runs fresh. The [Account Kit integration tests](../tests/kit.spec.ts) cover contention, rollback, commit and replay; their fixture is configured for the pinned 0.8.0 release. If the underlying transaction ends unexpectedly, follow [US-GUARD-06](US-GUARD-06-recover-transaction.md).
+- A savepoint success remains provisional until the host commits. If Account Kit reruns its transaction after a busy error, even a completed reservation in the rolled-back attempt runs fresh. The package development dependency is Account Kit 0.11.0. [Package configuration](../package.json) · [Host integration evidence](../tests/kit.spec.ts) If the underlying transaction ends unexpectedly, follow [US-GUARD-06](US-GUARD-06-recover-transaction.md).
 
 ## User flow
 
@@ -42,14 +42,14 @@ Scope: package operation path; caller authentication, HTTP response shaping, and
 
 ```mermaid
 flowchart TD
-    A["executeIn(trx, operation, input)"] --> B["executeInTransaction requires transaction and supported connection"]
+    A["executeIn(trx, operation, input)"] --> B["#executeInTransaction requires transaction and supported connection"]
     B -->|Invalid owner or connection| X["Reject before claiming frame"]
-    B --> C["claim frame synchronously"]
+    B --> C["OperationFrameTracker.claim claims frame synchronously"]
     C --> V["Capture input; bind live driver; no-op UPDATE; validate identity and payload"]
     V -->|Error before savepoint| Z["Propagate; release frame"]
     V --> D["SAVEPOINT; authorizeAccess; reserve and execute/replay (US-GUARD-01)"]
     D -->|SAVEPOINT creation fails| Z
-    D --> E{"Operation succeeds and assertSettled accepts the frame?"}
+    D --> E{"Operation succeeds and #assertSettled accepts the frame?"}
     E -->|Yes| F["RELEASE SAVEPOINT; release frame; return provisional result"]
     F -->|Release fails| G
     E -->|Failure/unwind| G["abortChildren marks open descendants aborted and observes their promises"]
@@ -58,4 +58,4 @@ flowchart TD
     C -->|Sibling, lost context or late child| H["Concurrency or unawaited error immediately"]
 ```
 
-**Code references:** [executeIn](../src/receipts.ts#L708), [descendant abort](../src/receipts.ts#L328), [savepoint and nested execution](../src/receipts.ts#L442), [shared execution and replay flow](US-GUARD-01-execute-command.md#code-flow), [Operation](../src/types.ts#L41), [ExecuteInput](../src/types.ts#L56)
+**Code references:** [executeIn](../src/receipts.ts#L539), [frame admission](../src/operation_frame_tracker.ts#L41), [descendant abort](../src/receipts.ts#L168), [savepoint and nested execution](../src/receipts.ts#L333), [shared execution and replay flow](US-GUARD-01-execute-command.md#code-flow), [Operation](../src/types.ts#L41), [ExecuteInput](../src/types.ts#L56)

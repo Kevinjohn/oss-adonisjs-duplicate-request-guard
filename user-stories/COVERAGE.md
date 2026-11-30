@@ -1,6 +1,6 @@
 # Capability coverage
 
-Each row maps a reachable outcome to its story and the conditions under which it can be used. All six stories are existing; no stories were added in this refresh. “New” would mean newly documented, not newly implemented.
+Each row maps a reachable outcome to its story and the conditions under which it can be used. All six stories are retained and reconciled at package source baseline `43175a690a75b2a9dab85a2cf736b3bb41a409cd`. “New” would mean newly documented, not newly implemented.
 
 | Story                                             | Action                                                    | Access                                                 | Status   | Catalogue |
 | ------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------ | -------- | --------- |

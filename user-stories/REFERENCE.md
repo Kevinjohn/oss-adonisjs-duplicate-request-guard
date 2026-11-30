@@ -1,5 +1,7 @@
 # Reference
 
+Package source baseline `43175a690a75b2a9dab85a2cf736b3bb41a409cd` (0.5.0). Tests and examples are excluded from source reconciliation.
+
 ## Actors and boundaries
 
 - **operation caller**: host application code that has already authenticated an actor and scope, constructs an `Operation`, passes the client's `commandId` and `requestKey`, and maps package errors to a response. The package provides no UI or routes.
@@ -12,12 +14,16 @@
 - The shared `requestDeduplicator` instance exposes `execute`, `executeIn`, `assertSupportedConnection`, and `pruneReceipts`; these are instance methods, not standalone root exports.
 - Public exports and error symbols: [`index.ts`](../index.ts).
 - Operation/context/identity/result types: [`src/types.ts`](../src/types.ts).
-- Reservation, execution, replay, transaction checks and pruning: [`src/receipts.ts`](../src/receipts.ts).
+- Reservation, execution, replay and pruning: [`src/receipts.ts`](../src/receipts.ts). Open operations, lost transactions and writer ownership use [the frame tracker](../src/operation_frame_tracker.ts), [the connection watcher](../src/connection_watcher.ts) and [the writer registry](../src/writer_registry.ts).
 - Migration setup: [`configure.ts`](../configure.ts), [`stubs/make/migration/create_request_receipts_table.stub`](../stubs/make/migration/create_request_receipts_table.stub).
 - Detailed contracts and host integration examples: [README](../README.md). There is no user-facing guide or built-in route.
 - Test evidence: [`tests/execute.spec.ts`](../tests/execute.spec.ts), [`tests/rollback.spec.ts`](../tests/rollback.spec.ts), [`tests/nesting.spec.ts`](../tests/nesting.spec.ts), [`tests/connections.spec.ts`](../tests/connections.spec.ts), [`tests/prune.spec.ts`](../tests/prune.spec.ts).
 
 For retry decisions distinguish an [identity conflict](../tests/identity.spec.ts) or [invalid JSON value](../tests/values.spec.ts), [transaction ownership and pending receipts](../tests/owners.spec.ts), and [transaction loss](../tests/lost_transaction.spec.ts). Match the `code` or use `instanceof errors.E_<CODE>` for the corresponding [exception](../src/errors.ts).
+
+## Canonical JSON depth
+
+The serializer starts at depth 0 and refuses any value at depth 33 or deeper. Scope and payload share a wrapper object, so both start at depth 1. The result starts at depth 0. Scope or payload over the limit raises `E_INVALID_COMMAND_VALUE` before authorisation. An over-depth result raises `E_INVALID_COMMAND_RESULT` inside the operation savepoint. [Serializer and refusal paths](../src/receipts.ts)
 
 ## Availability
 
