@@ -2,7 +2,7 @@ import { test } from '@japa/runner'
 import { requestDeduplicator, type Operation } from '../index.ts'
 import { countRows, createDatabase, makeOperationInput, listReceipts } from './helpers.ts'
 
-test.group('execute: optional authorisation callbacks', () => {
+test.group('execute: replay policies and optional fresh authorisation callbacks', () => {
   for (const replay of [false, true]) {
     for (const parse of [false, true]) {
       for (const authorize of [false, true]) {
@@ -22,7 +22,7 @@ test.group('execute: optional authorisation callbacks', () => {
                     assert.deepEqual(result, { noteId: 1 })
                   },
                 }
-              : {}),
+              : { replayVisibility: 'covered-by-access' }),
             ...(parse
               ? {
                   parseAuthorization: (raw) => {
@@ -75,7 +75,7 @@ test.group('execute: optional authorisation callbacks', () => {
     }
   }
 
-  test('required access still refuses operations without optional authorisation callbacks', async ({
+  test('required access still refuses operations with replay visibility covered by access', async ({
     assert,
   }) => {
     const { client } = await createDatabase()
@@ -83,6 +83,7 @@ test.group('execute: optional authorisation callbacks', () => {
     let workRuns = 0
     const operation: Operation<{ body: string }, undefined, null> = {
       name: 'notes.denied',
+      replayVisibility: 'covered-by-access',
       authorizeAccess: () => {
         throw denied
       },

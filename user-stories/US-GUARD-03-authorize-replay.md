@@ -3,26 +3,27 @@
 As an operation caller, I want request deduplication to check current access before returning a saved result so that a retry does not disclose data after permissions change.
 
 **Status:** Current.
-**Access:** `authorizeAccess` runs for fresh and replay calls after initial payload validation; optional `authorizeReplay` runs on completed matching replay. Omission permits replay after access authorisation callback passes.
+**Access:** `authorizeAccess` runs for fresh and replay calls after input and schema validation. Each operation defines `authorizeReplay` for completed matching replays or attests that `authorizeAccess` covers the entire result.
 **Entry:** Call `requestDeduplicator.execute` or `requestDeduplicator.executeIn` using the original operation namespace and identity.
-**Documentation:** [README operation authorisation callback order](../README.md#usage)
+**Documentation:** [Replay visibility](../README.md#replay-visibility)
 **Source:** [`#reserveAndRun`](../src/receipts.ts)
-**Coverage:** [`tests/optional_authorization_callbacks.spec.ts`](../tests/optional_authorization_callbacks.spec.ts), [`tests/identity.spec.ts`](../tests/identity.spec.ts)
+**Coverage:** [`tests/replay_visibility.spec.ts`](../tests/replay_visibility.spec.ts), [`tests/optional_authorization_callbacks.spec.ts`](../tests/optional_authorization_callbacks.spec.ts), [`tests/identity.spec.ts`](../tests/identity.spec.ts)
 
 ## Acceptance criteria
 
+- The package refuses a missing or invalid replay policy before calling host code.
 - Access denial occurs before reservation and does not expose or change a receipt.
-- The saved result must satisfy the [configured byte limit](../README.md#receipt-limits) before `authorizeReplay` runs. The result is returned after that callback succeeds, or after validation if it is omitted. Refusal leaves the completed receipt available.
+- The saved result must satisfy the [configured byte limit](../README.md#receipt-limits) before `authorizeReplay` runs. With `replayVisibility: 'covered-by-access'`, successful access authorisation permits the original result.
+- `authorizeReplay` receives the current transaction context, a separate copy of the stored result, and the matched request identity. Returning nothing permits the original result. Returning a valid redaction replaces the result for this replay. Throwing denies replay. The completed receipt retains its original result.
 - `parseAuthorization` and `authorizeExecute` apply only to a fresh reservation; they are not rerun during replay.
 - Another actor using the same client IDs is in a separate namespace and learns nothing about the first actor’s result.
-
-- The optional replay callback receives the current operation context and a separate parsed copy of the stored result. Mutating that copy does not change the result returned to the caller. When the callback is omitted, successful current access suffices. The opaque fresh authorisation is never read on the replay branch. See [optional authorisation callback combinations](../tests/optional_authorization_callbacks.spec.ts) and the [replay branch](../src/receipts.ts#L429).
+- Editing the callback's copy alone leaves the original unchanged. The replay branch never reads the opaque fresh authorisation.
 
 ## User flow
 
 ```mermaid
 flowchart TD
-    A["Caller retries an earlier operation"] --> V{"Identity and payload valid?"}
+    A["Caller retries an earlier operation"] --> V{"Replay policy, identity and payload valid?"}
     V -->|No| X["Refuse invalid input"]
     V -->|Yes| B["Current access authorisation callback is checked"]
     B --> C{"Access allowed?"}
@@ -33,9 +34,10 @@ flowchart TD
     E -->|No existing receipt| J["Fresh operation path; see US-GUARD-01"]
     E -->|Completed and matching| R{"Saved result passes validation?"}
     R -->|No| G
-    R -->|Yes| F{"Replay authorisation callback allows or is omitted?"}
-    F -->|No| G["Refuse; preserve receipt"]
-    F -->|Yes| H["Return original result"]
+    R -->|Yes| F{"Replay policy outcome?"}
+    F -->|Denied or invalid redaction| G["Refuse and preserve receipt"]
+    F -->|Allowed or covered by access| H["Return original result"]
+    F -->|Valid redaction| K["Return replacement and preserve receipt"]
 ```
 
 ## Code flow
@@ -44,7 +46,7 @@ Scope: package operation path; caller authentication, HTTP response shaping, and
 
 ```mermaid
 flowchart TD
-    A["execute or executeIn captures identity and hashes the frozen payload snapshot"] --> V["#runClaimed binds live driver, takes writer lock and verifies receipt indexes"]
+    A["execute or executeIn validates replay policy and snapshots identity and payload"] --> V["#runClaimed binds live driver, takes writer lock and verifies receipt indexes"]
     V -->|Error| X["Reject before callback"]
     V --> S2["Open SAVEPOINT"]
     S2 -->|Fails| X
@@ -61,13 +63,13 @@ flowchart TD
     E --> Z
     D -->|Yes| R["parseStoredResult checks size and parses value for the caller"]
     R -->|Refused| Z
-    R --> G["authorizeReplay(context, separately parsed result), if provided"]
-    G -->|Throws| Z
-    G --> H["Return the separately parsed caller result with replayed=true"]
+    R --> G["Apply replay policy and validate any replacement"]
+    G -->|Denied or invalid redaction| Z
+    G --> H["Return original or redacted result with replayed=true"]
     H --> T["assertSettled; release savepoint; return outcome to owner"]
     T -->|Error| Z
     T -->|Success on execute| O["Lucid commits and returns outcome, or propagates a commit error"]
     T -->|Success on executeIn| P["Return provisional outcome to host transaction owner"]
 ```
 
-**Code references:** [fresh operation flow](US-GUARD-01-execute-command.md#code-flow), [authorisation callback order](../README.md#usage), [replay branch](../src/receipts.ts#L449), [namespace construction](../src/receipts.ts#L195), [refusal rollback](../src/receipts.ts#L409).
+**Code references:** [Fresh operation flow](US-GUARD-01-execute-command.md#code-flow), [replay policy](../README.md#replay-visibility), [receipt handling](../src/receipts.ts).

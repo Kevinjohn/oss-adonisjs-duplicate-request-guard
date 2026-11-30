@@ -152,11 +152,13 @@ test.group('receipt schema verification', () => {
       const secondOperation: Operation<string, undefined, string> = {
         name: operationName,
         authorizeAccess() {},
+        replayVisibility: 'covered-by-access',
         work: ({ payload }) => payload,
       }
       const firstOperation: Operation<string, undefined, string> = {
         name: 'notes.fixture',
         authorizeAccess() {},
+        replayVisibility: 'covered-by-access',
         async work({ trx, payload }) {
           // Both receipts are pending when the nested operation completes.
           const second = await requestDeduplicator.executeIn(trx, secondOperation, secondInput)

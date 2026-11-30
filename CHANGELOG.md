@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- Every operation must define `authorizeReplay` or attest with
+  `replayVisibility: 'covered-by-access'`. Add the attestation where `authorizeAccess` covers the
+  entire result, or add a callback to check narrower visibility. Existing callbacks that return
+  nothing to allow or throw to deny continue to work. A callback can now return
+  `{ action: 'redact', result: replacement }` for one replay. Redactions leave stored receipts
+  intact. [Replay visibility and migration](README.md#replay-visibility).
+
 ## 0.6.0 - 2026-11-30
 
 ### Security
