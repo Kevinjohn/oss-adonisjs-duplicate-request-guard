@@ -1,6 +1,7 @@
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { test } from '@japa/runner'
 import { Worker } from 'node:worker_threads'
-import { requestDeduplicator, RECEIPTS_TABLE } from '../index.ts'
+import { requestDeduplicator, RECEIPTS_TABLE, errors, type Operation } from '../index.ts'
 import {
   addProof,
   countRows,
@@ -15,8 +16,8 @@ async function seed(client: Parameters<typeof addProof>[0]) {
   for (let i = 1; i <= N; i++) await addProof(client, `p${i}`)
 }
 type Client = Awaited<ReturnType<typeof createDatabase>>['client']
-type Operation = ReturnType<typeof makeNoteOperation>['operation']
-const runAll = (client: Client, operation: Operation) =>
+type NoteOperation = ReturnType<typeof makeNoteOperation>['operation']
+const runAll = (client: Client, operation: NoteOperation) =>
   Promise.all(
     Array.from({ length: N }, (_, i) =>
       requestDeduplicator.execute(client, operation, {
@@ -25,6 +26,20 @@ const runAll = (client: Client, operation: Operation) =>
       })
     )
   )
+
+function seedCompletedReceipt(client: Client) {
+  const operation: Operation<unknown, undefined, null> = {
+    name: 'notes.prune',
+    authorizeAccess() {},
+    replayVisibility: 'covered-by-access',
+    work: () => null,
+  }
+  return requestDeduplicator.execute(
+    client,
+    operation,
+    makeOperationInput(1, { actorId: 'barbara-gordon' })
+  )
+}
 
 test.group('pruneReceipts', () => {
   test('deletes completed receipts older than the cutoff only', async ({ assert }) => {
@@ -75,6 +90,35 @@ test.group('pruneReceipts', () => {
       authorization: { proofToken: 'p3' },
     })
     assert.isFalse(rerun.replayed)
+  })
+
+  test('rejects a caller-owned transaction and leaves its receipts untouched', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    await seedCompletedReceipt(client)
+    await client.transaction(async (trx) => {
+      await assert.rejects(
+        () => requestDeduplicator.pruneReceipts(trx, { olderThan: new Date('2100-01-01') }),
+        InvalidArgumentsException
+      )
+      assert.lengthOf(await listReceipts(trx), 1)
+    })
+    assert.lengthOf(await listReceipts(client), 1)
+  })
+
+  test('refuses to delete after a receipt index changes on a verified connection', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    await seedCompletedReceipt(client)
+    await client.rawQuery('DROP INDEX request_receipts_operation_request_key_unique')
+
+    await assert.rejects(
+      () => requestDeduplicator.pruneReceipts(client, { olderThan: new Date('2100-01-01') }),
+      errors.E_RECEIPT_SCHEMA
+    )
+    assert.lengthOf(await listReceipts(client), 1)
   })
 
   test('prune racing in-flight executes on the same pool never removes a pending row', async ({

@@ -5,17 +5,36 @@ export interface DriverConnection {
   inTransaction?: boolean
 }
 
-/** The knex client behind a Lucid connection: its pool and its query events. */
-interface KnexClient {
-  pool: { on(event: string, listener: (...args: any[]) => void): void }
-  on(event: 'query' | 'query-error' | 'query-response', listener: () => void): void
+interface KnexQuery {
+  sql: string
+  __knexTxId?: string
+  queryContext?: unknown
 }
 
-/**
- * Watched knex clients → the connection their single-connection pool last handed out, and whether
- * a statement has started inside a transaction since.
- */
-type Watch = { current?: DriverConnection; didStartTransactionQuery?: boolean }
+/** The knex client behind a Lucid connection: its pool and its query events. */
+interface KnexClient {
+  pool: {
+    on(event: 'acquireSuccess', listener: (id: unknown, connection: DriverConnection) => void): void
+    on(event: 'release', listener: (connection: DriverConnection) => void): void
+  }
+  on(event: 'query', listener: (query: KnexQuery) => void): void
+  on(event: 'query-error', listener: (error: unknown, query: KnexQuery) => void): void
+  on(event: 'query-response', listener: () => void): void
+}
+
+type OwnerCompletion = 'commit' | 'rollback' | 'none'
+
+type ConnectionState =
+  | { kind: 'idle' }
+  | { kind: 'acquired' }
+  | { kind: 'in_transaction'; completion: OwnerCompletion }
+  | { kind: 'committed' }
+  | { kind: 'lost' }
+
+/** The single-connection pool's current lease, used to route its query events. */
+interface Watch {
+  connection?: DriverConnection
+}
 
 /** Query and transaction clients share the dialect, which holds the query client and its connection. */
 function requireKnexClient(client: QueryClientContract | TransactionClientContract) {
@@ -31,60 +50,90 @@ export function acquireBoundDriverConnection(trx: TransactionClientContract) {
   ).client.acquireConnection()
 }
 
-/**
- * Watches connections for transactions ended underneath Lucid (`INSERT OR ROLLBACK`, a busy abort)
- * and tracks which driver connections are lost until the pool hands them to their next owner.
- */
-export class ConnectionWatcher {
-  /**
-   * Connections whose transaction SQLite ended underneath its Lucid client (`INSERT OR ROLLBACK`, a
-   * busy abort). The client, and every child transaction made from it, still reports a transaction,
-   * but statements now autocommit and a new savepoint is outermost, so its release commits. The mark
-   * is on the connection because all of those clients share it, and it lasts until the pool
-   * hands the connection to its next owner.
-   */
-  #lostConnections = new WeakSet<DriverConnection>()
-  #watchesByKnexClient = new WeakMap<KnexClient, Watch>()
+/** Knex's direct transaction statements lack the queryContext property added by its query runner. */
+function ownerCompletion(query: KnexQuery): OwnerCompletion {
+  if (query.__knexTxId && !('queryContext' in query)) {
+    if (query.sql === 'COMMIT;') return 'commit'
+    if (query.sql === 'ROLLBACK') return 'rollback'
+  }
+  return 'none'
+}
 
-  /**
-   * Watches a connection from its first deduplicated use (or a host's `assertSupportedConnection` at boot).
-   * A statement inside a transaction that leaves the driver with no open transaction is the moment
-   * the transaction ended, whoever issued it; without this, a child transaction opened next would
-   * reopen a transaction that looks healthy. The pool handing the connection out again clears the mark.
-   */
+/** Watches the SQLite transaction for unexpected endings until the pool gives it a new owner. */
+export class ConnectionWatcher {
+  #watchesByKnexClient = new WeakMap<KnexClient, Watch>()
+  #states = new WeakMap<DriverConnection, ConnectionState>()
+
+  /** Arm at boot or on first deduplicated use. */
   watch(client: QueryClientContract | TransactionClientContract) {
     const knexClient = requireKnexClient(client)
-    if (this.#watchesByKnexClient.has(knexClient)) return
-    const state: Watch = {}
-    this.#watchesByKnexClient.set(knexClient, state)
-    // A connection the pool hands out carries no transaction from its previous owner.
-    knexClient.pool.on('acquireSuccess', (_id: unknown, connection: DriverConnection) => {
-      state.current = connection
-      state.didStartTransactionQuery = false
-      this.#lostConnections.delete(connection)
+    const existing = this.#watchesByKnexClient.get(knexClient)
+    if (existing) return existing
+    const watch: Watch = {}
+    this.#watchesByKnexClient.set(knexClient, watch)
+
+    knexClient.pool.on('acquireSuccess', (_id, connection) => {
+      watch.connection = connection
+      this.#states.set(connection, {
+        kind: connection.inTransaction === true ? 'lost' : 'acquired',
+      })
     })
-    // Only a statement that started inside a transaction can lose one: knex runs its own statements
-    // on the connection before BEGIN (`enforceForeignCheck` reads PRAGMA foreign_keys there).
-    knexClient.on('query', () => {
-      if (state.current?.inTransaction) state.didStartTransactionQuery = true
+    knexClient.pool.on('release', (connection) => {
+      if (watch.connection === connection) watch.connection = undefined
+      const state = this.#states.get(connection)
+      if (state?.kind === 'lost') return
+      // Only a completed lease can confirm an owner commit. The same SQL from the host's raw
+      // query runner leaves the lease active and marks it lost at the query boundary.
+      if (connection.inTransaction !== false) this.#states.set(connection, { kind: 'lost' })
+      else if (state?.kind === 'in_transaction' && state.completion === 'commit') {
+        this.#states.set(connection, { kind: 'committed' })
+      } else {
+        this.#states.set(connection, { kind: 'idle' })
+      }
     })
-    // After any statement, failed or not (a raw COMMIT or ROLLBACK from the host succeeds). After
-    // the owner's own final COMMIT this also fires, harmlessly: the next acquire clears the mark.
-    const markLostTransaction = () => {
-      if (state.didStartTransactionQuery && state.current?.inTransaction === false)
-        this.#lostConnections.add(state.current)
+    const observeTransaction = (connection: DriverConnection, ownerCompletionFailed = false) => {
+      const state = this.#states.get(connection)
+      if (
+        state?.kind === 'in_transaction' &&
+        (ownerCompletionFailed ||
+          (state.completion === 'none' && connection.inTransaction === false))
+      ) {
+        this.#states.set(connection, { kind: 'lost' })
+      }
     }
-    knexClient.on('query-error', markLostTransaction)
-    knexClient.on('query-response', markLostTransaction)
+    knexClient.on('query', (query) => {
+      const connection = watch.connection
+      if (!connection || this.isLost(connection)) return
+      if (connection.inTransaction === true) {
+        this.#states.set(connection, { kind: 'in_transaction', completion: ownerCompletion(query) })
+      } else {
+        // A new query can start before the previous runner reports its response.
+        observeTransaction(connection)
+      }
+    })
+
+    knexClient.on('query-error', (_error, query) => {
+      if (watch.connection) observeTransaction(watch.connection, ownerCompletion(query) !== 'none')
+    })
+    knexClient.on('query-response', () => {
+      if (watch.connection) observeTransaction(watch.connection)
+    })
+    return watch
   }
 
   trackBoundConnection(trx: TransactionClientContract, connection: DriverConnection) {
-    // The watcher may have been installed after the pool handed this connection out.
-    this.#watchesByKnexClient.get(requireKnexClient(trx))!.current = connection
-    if (connection.inTransaction !== true) this.#lostConnections.add(connection)
+    // The watcher may be armed after the pool handed this connection out.
+    this.watch(trx).connection = connection
+    if (this.isLost(connection)) return
+    this.#states.set(
+      connection,
+      connection.inTransaction === true
+        ? { kind: 'in_transaction', completion: 'none' }
+        : { kind: 'lost' }
+    )
   }
 
   isLost(connection: DriverConnection) {
-    return this.#lostConnections.has(connection)
+    return this.#states.get(connection)?.kind === 'lost'
   }
 }

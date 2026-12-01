@@ -138,6 +138,9 @@ export interface Outcome<Result> {
   result: Result
 }
 
+/** Lifecycle states stored in the receipt table. */
+export type ReceiptState = 'pending' | 'completed'
+
 /** Retention boundary for completed receipts in the supported SQLite database. */
 export interface PruneOptions {
   /** Delete completed receipts last updated before this instant. */

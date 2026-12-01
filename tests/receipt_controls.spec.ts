@@ -26,6 +26,58 @@ function makeTrackedOperation() {
   return { calls, operation }
 }
 
+test.group('receipt state invariants', () => {
+  test('the published migration rejects invalid receipt state and result combinations', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    const { operation } = makeTrackedOperation()
+    const input = makeOperationInput(1, { actorId: 'barbara-gordon' })
+    await requestDeduplicator.execute(client, operation, input)
+
+    for (const invalid of [{ state: 'archived' }, { state: 'pending' }, { result: null }]) {
+      const error = await client
+        .from(RECEIPTS_TABLE)
+        .update(invalid)
+        .then(
+          () => null,
+          (failure) => failure
+        )
+      assert.equal(error?.code, 'SQLITE_CONSTRAINT_CHECK')
+    }
+    const [receipt] = await listReceipts(client)
+    assert.equal(receipt.state, 'completed')
+    assert.equal(receipt.result, '"éé"')
+  })
+
+  test('an invalid state in a legacy table is reported as corruption before replay', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    const { operation, calls } = makeTrackedOperation()
+    const input = makeOperationInput(1, { actorId: 'barbara-gordon' })
+    await requestDeduplicator.execute(client, operation, input)
+    // Copy the columns and data without the state checks to model a pre-constraint migration.
+    await client.rawQuery('CREATE TABLE legacy_receipts AS SELECT * FROM request_receipts')
+    await client.schema.dropTable(RECEIPTS_TABLE)
+    await client.schema.renameTable('legacy_receipts', RECEIPTS_TABLE)
+    await client.rawQuery(
+      'CREATE UNIQUE INDEX legacy_command ON request_receipts (operation, command_id)'
+    )
+    await client.rawQuery(
+      'CREATE UNIQUE INDEX legacy_request ON request_receipts (operation, request_key)'
+    )
+    await client.from(RECEIPTS_TABLE).update({ state: 'archived' })
+
+    await assert.rejects(
+      () => requestDeduplicator.execute(client, operation, input),
+      errors.E_RECEIPT_CORRUPT
+    )
+    assert.deepEqual(calls, ['access', 'work', 'access'])
+    assert.equal(await countRows(client, 'notes'), 1)
+  })
+})
+
 test.group('receipt schema verification', () => {
   for (const [label, createIndex] of [
     ['missing', null],
