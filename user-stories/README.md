@@ -4,7 +4,7 @@ Source baseline: `43175a690a75b2a9dab85a2cf736b3bb41a409cd` (main; package versi
 
 The audit changes in US-GUARD-01 through US-GUARD-04 were reviewed at `c9890ef6e1f8ab83492427878cef6af0e5a80edf`.
 
-Replay policy, fresh execution and transaction composition in US-GUARD-01 through US-GUARD-03 were reconciled with merged source at `d9b5f7741b16acbd6589833eb54a88e6e0c71655`.
+Replay policy, fresh execution and transaction composition in US-GUARD-01 through US-GUARD-03 were reconciled with merged source at `d9b5f7741b16acbd6589833eb54a88e6e0c71655` and are available in [v0.7.0](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/tree/v0.7.0).
 
 ## Index
 
