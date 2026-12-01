@@ -6,22 +6,24 @@ As an application operator, I want to prune completed receipts only after client
 **Access:** Host scheduler/operator with a supported better-sqlite3 connection and authority to choose retention.
 **Entry:** `requestDeduplicator.pruneReceipts(client, { olderThan })`; no package scheduler or Ace pruning command is provided.
 **Documentation:** [Pruning contract](../README.md#contracts).
-**Source:** [pruneReceipts](../src/receipts.ts#L604).
+**Source:** [pruneReceipts](../src/receipts.ts#L727).
 **Coverage:** [Prune tests](../tests/prune.spec.ts).
 
 ## Acceptance criteria
 
 - `olderThan` is a required JavaScript `Date` supplied by the host. No retention default exists; choose it based on the maximum client retry horizon.
-- Only completed receipts last updated strictly before the cutoff are deleted; retention counts from completion rather than reservation. For a UTC year above 9999, all completed receipts qualify. A cutoff before year zero removes none. See the [retention and cutoff boundary tests](../tests/identity.spec.ts#L306-L363). Pending and equal-cutoff rows remain.
-- The method returns the deleted-row count. A later call using a deleted identity executes fresh and can apply the operation again.
-- Supported-connection checks apply before deletion; database and invalid date failures propagate. Host owns scheduling and any surrounding transaction.
+- Only completed receipts last updated strictly before the cutoff are deleted. Retention starts at completion. For a UTC year above 9999, all completed receipts qualify. A cutoff before year zero removes none. See the [retention and cutoff boundary tests](../tests/identity.spec.ts#L310-L373). Pending and equal-cutoff rows remain.
+- The caller supplies a supported connection client. A transaction client is rejected before deletion.
+- Pruning owns the transaction, takes the receipt writer lock, verifies the receipt schema and checks that the transaction is still open before deleting.
+- The method returns the deleted-row count after commit. A later call using a deleted identity executes fresh and can apply the operation again.
+- Invalid dates, incompatible schemas, lost transactions and database errors reject the call. The host owns the schedule and retention cutoff.
 
 ## User flow
 
 ```mermaid
 flowchart TD
     A["Operator selects cutoff beyond client retry horizon"] --> B["Scheduled host calls pruneReceipts"]
-    B --> C{"Deletion succeeds?"}
+    B --> C{"Pruning commits?"}
     C -->|No| D["Observe failure and correct before retry"]
     C -->|Yes| E["Receive removed-row count"]
     E --> F["Deleted receipt identities may execute fresh later"]
@@ -29,21 +31,29 @@ flowchart TD
 
 ## Code flow
 
-Scope: public pruning API through Lucid deletion; retention policy and scheduling remain host-owned.
+The public pruning API manages the Lucid transaction. The host chooses the cutoff and schedules the call.
 
 ```mermaid
 flowchart TD
-    A["pruneReceipts(client, options)"] --> B["assertSupportedConnection(client)"]
-    B -->|Unsupported| X["Propagate error before delete"]
-    B --> C["options.olderThan.toISOString()"]
-    C -->|Invalid Date| X
-    C --> V{"Cutoff begins with +?"}
+    A["pruneReceipts(client, options)"] --> B{"Transaction client?"}
+    B -->|Yes| X["Reject before deleting"]
+    B -->|No| C["Validate the supported connection and cutoff"]
+    C -->|Invalid| X
+    C -->|Valid| T["Open and bind a Lucid transaction"]
+    T --> L["Take the receipt writer lock and verify schema"]
+    L --> G{"Transaction still open?"}
+    G -->|Yes| V{"Cutoff begins with +?"}
     V -->|Yes| P["Filter completed rows only"]
     V -->|No| D["Filter completed rows with updated_at strictly before cutoff"]
     P --> E
-    D --> E["Lucid delete query"]
-    E -->|Success| F["Return Number of affected rows"]
-    E -->|Error| X
+    D --> E["Delete matching receipts"]
+    E --> F["Check the transaction and commit"]
+    F -->|Success| N["Return the deleted-row count"]
+    T -->|Error| R["Reject and roll back if still open"]
+    L -->|Error| R
+    G -->|No| R
+    E -->|Error| R
+    F -->|Error| R
 ```
 
-**Code references:** [pruneReceipts](../src/receipts.ts#L604), [PruneOptions](../src/types.ts#L80), [pruning tests](../tests/prune.spec.ts).
+**Code references:** [pruneReceipts](../src/receipts.ts#L727), [PruneOptions](../src/types.ts#L145), [pruning tests](../tests/prune.spec.ts).

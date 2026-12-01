@@ -52,10 +52,9 @@ export function acquireBoundDriverConnection(trx: TransactionClientContract) {
 
 /** Knex's direct transaction statements lack the queryContext property added by its query runner. */
 function ownerCompletion(query: KnexQuery): OwnerCompletion {
-  if (query.__knexTxId && !('queryContext' in query)) {
-    if (query.sql === 'COMMIT;') return 'commit'
-    if (query.sql === 'ROLLBACK') return 'rollback'
-  }
+  if (!query.__knexTxId || 'queryContext' in query) return 'none'
+  if (query.sql === 'COMMIT;') return 'commit'
+  if (query.sql === 'ROLLBACK') return 'rollback'
   return 'none'
 }
 

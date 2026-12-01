@@ -2,6 +2,7 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { test } from '@japa/runner'
 import { Worker } from 'node:worker_threads'
 import { requestDeduplicator, RECEIPTS_TABLE, errors, type Operation } from '../index.ts'
+import { ReceiptSchema } from '../src/receipt_schema.ts'
 import {
   addProof,
   countRows,
@@ -119,6 +120,44 @@ test.group('pruneReceipts', () => {
       errors.E_RECEIPT_SCHEMA
     )
     assert.lengthOf(await listReceipts(client), 1)
+  })
+
+  test('refuses to build the delete if the transaction ends after verifying the schema', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    await seedCompletedReceipt(client)
+    const receipts = await listReceipts(client)
+    assert.lengthOf(receipts, 1)
+    const lockAndVerify = ReceiptSchema.prototype.lockAndVerify
+    let endedAfterVerification = false
+    let builtDelete = false
+    ReceiptSchema.prototype.lockAndVerify = async function (trx, connection) {
+      const version = await lockAndVerify.call(this, trx, connection)
+      // Lucid refuses SQL on a completed transaction, so observe query construction as well.
+      trx.from = new Proxy(trx.from, {
+        apply(target, receiver, args) {
+          builtDelete = true
+          return Reflect.apply(target, receiver, args)
+        },
+      })
+      await trx.rollback()
+      endedAfterVerification = true
+      return version
+    }
+
+    let result: unknown
+    try {
+      result = await requestDeduplicator
+        .pruneReceipts(client, { olderThan: new Date('2100-01-01') })
+        .catch((error: unknown) => error)
+    } finally {
+      ReceiptSchema.prototype.lockAndVerify = lockAndVerify
+    }
+    assert.isTrue(endedAfterVerification)
+    assert.deepEqual(await listReceipts(client), receipts)
+    assert.isFalse(builtDelete)
+    assert.instanceOf(result, errors.E_TRANSACTION_LOST)
   })
 
   test('prune racing in-flight executes on the same pool never removes a pending row', async ({
