@@ -277,12 +277,17 @@ function attachCause(error: unknown, cause: unknown) {
 
 /** Knex prefixes this SQLite error with the exact RELEASE statement it attempted. */
 function isMissingSavepoint(error: unknown, savepoint: string) {
-  return (
-    error instanceof Error &&
-    'code' in error &&
-    error.code === 'SQLITE_ERROR' &&
-    error.message === `RELEASE SAVEPOINT ${savepoint} - no such savepoint: ${savepoint}`
-  )
+  try {
+    return (
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'SQLITE_ERROR' &&
+      error.message === `RELEASE SAVEPOINT ${savepoint} - no such savepoint: ${savepoint}`
+    )
+  } catch {
+    // Unreadable error properties leave the savepoint status unknown.
+    return false
+  }
 }
 
 /** A claimed operation inside its savepoint, with the context shared by its callbacks. */

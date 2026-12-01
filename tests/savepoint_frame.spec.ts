@@ -172,12 +172,28 @@ test.group('savepoint frame outcomes', (group) => {
     assert.equal(await countRows(client, 'notes'), 1)
   })
 
-  for (const command of ['SAVEPOINT ', 'RELEASE SAVEPOINT ']) {
-    test(`a failed ${command.trim()} lets the host catch the error and commit unrelated work`, async ({
+  const statementFailures = [
+    { command: 'SAVEPOINT ', description: 'a failed SAVEPOINT' },
+    { command: 'RELEASE SAVEPOINT ', description: 'a failed RELEASE SAVEPOINT' },
+    {
+      command: 'RELEASE SAVEPOINT ',
+      description: 'a failed RELEASE SAVEPOINT with an unreadable error code',
+      unreadableCode: true,
+    },
+  ]
+  for (const { command, description, unreadableCode } of statementFailures) {
+    test(`${description} lets the host catch the error and commit unrelated work`, async ({
       assert,
     }) => {
       const { client, parent } = await prepareOperations()
       const originalError = new Error(`${command.trim()} failed`)
+      if (unreadableCode) {
+        Object.defineProperty(originalError, 'code', {
+          get() {
+            throw new Error('Cannot read the driver error code')
+          },
+        })
+      }
       const rollbacks: string[] = []
       let failed = false
 
@@ -205,7 +221,7 @@ test.group('savepoint frame outcomes', (group) => {
         }
       })
 
-      assert.strictEqual(outcome, originalError)
+      assert.isTrue(outcome === originalError, 'The host receives the original driver error')
       assert.deepEqual(await listReceiptStates(client), [])
       const notes = await client.from('notes').select('body')
       assert.deepEqual(notes, [{ body: 'Host note' }])
