@@ -4,10 +4,12 @@ Package source baseline `43175a690a75b2a9dab85a2cf736b3bb41a409cd` (0.5.0). Test
 
 The audit changes to execution, transaction composition, replay and receipt storage (US-GUARD-01 through US-GUARD-04) were checked at `c9890ef6e1f8ab83492427878cef6af0e5a80edf`.
 
+The replay policy and its application in both entry points (US-GUARD-01 through US-GUARD-03) were reconciled with merged source at `d9b5f7741b16acbd6589833eb54a88e6e0c71655`.
+
 ## Actors and boundaries
 
 - **operation caller**: host application code that has already authenticated an actor and scope, constructs an `Operation`, passes the client's `commandId` and `requestKey`, and maps package errors to a response. The package provides no UI or routes.
-- **Operation callbacks.** The transactional authorisation callbacks receive `{ actorId, scopeId, payload, trx }` with a frozen canonical JSON payload snapshot. `authorizeAccess` runs on every call. Operations choose `replayVisibility: 'covered-by-access'` or define `authorizeReplay`, which also receives a separate parsed result and the matched request identity. `parseAuthorization` runs synchronously on fresh reservations and receives only the client's opaque `authorization`. `authorizeExecute` and `work` run on fresh reservations and also receive the parsed authorisation. Transactional callbacks must use the supplied transaction for database work and be safe to rerun when the owner retries its callback.
+- **Operation callbacks.** The transactional authorisation callbacks receive `{ actorId, scopeId, payload, trx }` with a frozen canonical JSON payload snapshot. `authorizeAccess` runs after input and schema validation, before reservation. Both entry points require exactly one [replay policy](../README.md#replay-visibility). A completed matching receipt with readable JSON within the result limit can return its original value under `replayVisibility: 'covered-by-access'`. With `authorizeReplay`, the callback also receives a separate parsed result and the frozen matched request identity. `parseAuthorization` runs synchronously on fresh reservations and receives only the client's opaque `authorization`. `authorizeExecute` and `work` run on fresh reservations and also receive the parsed authorisation. Transactional callbacks must use the supplied transaction for database work and be safe to rerun when the owner retries its callback.
 - **Transaction owner**: either `requestDeduplicator.execute`, which owns one transaction and does not retry, or the host/Account Kit using `executeIn` in its existing transaction.
 - **Operator**: configures the receipts migration and SQLite connection/pool and chooses receipt retention.
 
@@ -31,7 +33,7 @@ The optional `ReceiptLimits` on `execute` and `executeIn` sets byte bounds for i
 
 ## Availability
 
-`Current` describes callable source under the stated Lucid/better-sqlite3 and transaction conditions, not runtime verification. The package does not expose UI controls. A receipt namespace is the JSON tuple of operation name and actor. Either command ID or request key can find a receipt; both and the hash of scope and payload must match for replay. A fresh outcome returns the original work value with `replayed: false`; replay parses the stored JSON with `replayed: true`.
+`Current` describes callable source under the stated Lucid/better-sqlite3 and transaction conditions, not runtime verification. The package does not expose UI controls. A receipt namespace is the JSON tuple of operation name and actor. Either command ID or request key can find a receipt; both and the hash of scope and payload must match for replay. A fresh outcome returns the original work value with `replayed: false`. An allowed replay returns the stored value or a valid replacement with `replayed: true`. The replay branch keeps the original stored result.
 
 ## Availability definitions
 

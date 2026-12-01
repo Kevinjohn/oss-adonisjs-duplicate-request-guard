@@ -3,7 +3,7 @@
 As a transaction owner, I want a deduplicated operation to share my transaction so that its receipt and writes commit or roll back with the surrounding account operation.
 
 **Status:** Current with an active transaction client; callers must await sequential operations or use supported nesting.
-**Access:** Host owns transaction (for example Account Kit `withCurrent`); only better-sqlite3, pool max 1, one Lucid connection per SQLite file.
+**Access:** Host owns transaction (for example Account Kit `withCurrent`); only better-sqlite3, pool max 1, one Lucid connection per SQLite file. The operation must declare one replay policy and pass current access.
 **Entry:** Call `requestDeduplicator.executeIn(trx, operation, input)` inside the transaction callback.
 **Documentation:** [README transaction contracts](../README.md#contracts)
 **Source:** [`executeIn`](../src/receipts.ts)
@@ -13,13 +13,14 @@ As a transaction owner, I want a deduplicated operation to share my transaction 
 
 - Inputs: `trx` (required; must be a transaction client on a supported connection), `operation` (an `Operation`), and `input` (`ExecuteInput`: `actorId`, `scopeId`, `payload`, `requestIdentity` (`commandId` and `requestKey`), optional `authorization`). An optional fourth argument sets host [receipt limits](../README.md#receipt-limits). Returns `Promise<Outcome<Result>>`, that is `{ replayed, result }`.
 - `execute` rejects transaction clients; `executeIn` rejects non-transaction clients (`InvalidArgumentsException`). Calling `execute` with a base connection inside another transaction is not detected as such and can instead time out acquiring the only pooled connection.
-- After validation, each operation opens a savepoint on the caller transaction; nested `executeIn` is supported from the innermost operation authorisation callbacks/work.
+- After claiming its frame, `executeIn` validates the [replay policy](../README.md#replay-visibility) and input before taking the writer lock and verifying the receipt indexes. Input snapshot, transaction binding, writer lock and schema checks, or opening the savepoint can fail before the access callback. Nested `executeIn` is supported from the innermost operation’s authorisation callbacks or work.
+- Current access runs inside the savepoint before reservation. After fresh work succeeds, the guard validates the result and completes the receipt. A matching completed receipt follows the [replay flow](US-GUARD-03-authorize-replay.md#code-flow) and keeps its stored result even after an allowed redaction.
 - Sibling calls, calls with lost async context and calls from a parent that has already returned fail immediately with `E_CONCURRENT_OPERATION`. A late nested call from a still-innermost closing or aborted frame, or a parent finishing with an open nested operation, fails with `E_UNAWAITED_NESTED_OPERATION`. Parent unwinding marks every open descendant aborted and waits for its children to settle before rollback. It observes each aborted promise, including a grandchild that settles before its own parent unwinds. Awaiting an aborted call still rejects. A dropped failure that settled without an ancestor abort remains unhandled. A child that never settles keeps the parent waiting.
 - Authorisation callbacks and `work` must be database-only and safe to rerun if the transaction owner reruns its callback. Do not wrap either API in an independent retry loop.
-- Original SQLite transaction-abort errors propagate; failed savepoint cleanup is attached as `cause` when possible.
-- Host queries issued on `trx` while an operation is open are inside its savepoint and roll back if that operation fails.
+- After a failure inside the savepoint, the guard waits for aborted children and attempts savepoint cleanup. A child failure or a cleanup failure can become the operation error’s `cause`. An aborted nested call can reject with `E_UNAWAITED_NESTED_OPERATION` carrying its underlying failure as `cause`.
+- Await each operation before issuing another host query on `trx`. Queries on `trx` after the savepoint opens and before it is released participate in that savepoint. Cleanup can fail, including if SQLite already ended the transaction.
 
-- A savepoint success remains provisional until the host commits. Schema verification inside a caller-owned transaction is never saved to the committed-schema cache. If Account Kit reruns its transaction after a busy error, even a completed reservation in the rolled-back attempt runs fresh. See the [host integration coverage](../tests/kit.spec.ts). If the underlying transaction ends unexpectedly, follow [US-GUARD-06](US-GUARD-06-recover-transaction.md).
+- A savepoint success remains provisional. The host chooses whether to commit the receipt and surrounding writes together or roll them back. After a rejection, the host may continue and commit a still-usable transaction or roll it back. Schema verification inside a caller-owned transaction is never saved to the committed-schema cache. If Account Kit reruns its transaction after a busy error, even a completed reservation in the rolled-back attempt runs fresh. See the [host integration coverage](../tests/kit.spec.ts). If the underlying transaction ends unexpectedly, follow [US-GUARD-06](US-GUARD-06-recover-transaction.md).
 
 ## User flow
 
@@ -27,13 +28,14 @@ As a transaction owner, I want a deduplicated operation to share my transaction 
 flowchart TD
     A["Host begins account or application transaction"] --> B["Host awaits executeIn"]
     B --> C{"Operation succeeds?"}
-    C -->|No| D["Operation fails; roll back opened savepoint if possible"]
+    C -->|No| D["Host receives failure; guard attempts cleanup if the savepoint opened"]
     D --> G{"Outer transaction still usable?"}
-    G -->|No| H["End lost transaction; see US-GUARD-06"]
-    G -->|Yes| E{"Host continues and commits?"}
-    C -->|Yes| E
-    E -->|Yes| F["Remaining receipt and host changes commit together"]
-    E -->|No| I["Outer rollback discards provisional changes"]
+    G -->|No| H["Stop querying and abandon the lost transaction (US-GUARD-06)"]
+    G -->|Yes| E{"How does the host finish the outer transaction?"}
+    C -->|Yes| P["Host receives provisional fresh or replayed outcome"]
+    P --> E
+    E -->|Commit| F["Remaining receipt and host changes commit together"]
+    E -->|Rollback| I["Outer rollback discards provisional changes"]
 ```
 
 ## Code flow
@@ -45,17 +47,21 @@ flowchart TD
     A["executeIn(trx, operation, input, limits?)"] --> B["#executeInTransaction requires transaction and supported connection"]
     B -->|Invalid owner or connection| X["Reject before claiming frame"]
     B --> C["OperationFrameTracker.claim claims frame synchronously"]
-    C --> V["Validate identity and snapshot payload; bind live driver; take writer lock; verify receipt indexes"]
+    C --> V["Validate replay policy and snapshot identity and payload; bind live driver; take writer lock; verify receipt indexes"]
     V -->|Error before savepoint| Z["Propagate; release frame"]
-    V --> D["SAVEPOINT; authorizeAccess; reserve and execute/replay (US-GUARD-01)"]
+    V --> D["Open SAVEPOINT"]
     D -->|SAVEPOINT creation fails| Z
-    D --> E{"Operation succeeds and #assertSettled accepts the frame?"}
-    E -->|Yes| F["RELEASE SAVEPOINT; release frame; return provisional result"]
+    D --> P["Check liveness, call authorizeAccess, then #reserveAndRun (US-GUARD-01/03)"]
+    P -->|Access, reservation or execution fails| G
+    P --> E{"#assertSettled accepts the frame?"}
+    E -->|Yes| F["RELEASE SAVEPOINT"]
+    F -->|Success| J["Release frame; return provisional result to host"]
     F -->|Release fails| G
     E -->|Failure/unwind| G["abortChildren marks open descendants aborted and observes their promises"]
     G --> Q["Wait for child runs, attach first child error when possible, then attempt savepoint rollback and release"]
-    Q --> Z
+    Q --> W["Reject with operation error; aborted nested run can wrap it as cause"]
+    W --> Z
     C -->|Sibling, lost context or late child| H["Concurrency or unawaited error immediately"]
 ```
 
-**Code references:** [execution](../src/receipts.ts), [frame admission](../src/operation_frame_tracker.ts#L41), [shared execution and replay flow](US-GUARD-01-execute-command.md#code-flow), [public types](../src/types.ts)
+**Code references:** [execution](../src/receipts.ts), [frame admission](../src/operation_frame_tracker.ts#L41), [shared reservation and fresh execution](US-GUARD-01-execute-command.md#code-flow), [shared replay](US-GUARD-03-authorize-replay.md#code-flow), [public types](../src/types.ts)

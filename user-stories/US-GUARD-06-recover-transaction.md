@@ -6,7 +6,7 @@ As the host transaction owner, I want to recognise when SQLite has ended my tran
 **Access:** Host application using a supported Lucid connection.
 **Entry:** A failed deduplicated call, or a subsequent `requestDeduplicator.executeIn(trx, operation, input)` on the affected client.
 **Documentation:** [Transaction contracts](../README.md#contracts)
-**Source:** [Connection watcher](../src/connection_watcher.ts), [transaction admission](../src/receipts.ts#L271)
+**Source:** [Connection watcher](../src/connection_watcher.ts), [transaction admission](../src/receipts.ts#L324)
 **Coverage:** [Transaction loss and recovery](../tests/lost_transaction.spec.ts)
 
 ## Acceptance criteria
@@ -14,7 +14,7 @@ As the host transaction owner, I want to recognise when SQLite has ended my tran
 - A SQLite error that aborts the transaction can reach the host as the original driver error. A subsequent deduplicated operation on that transaction raises `E_TRANSACTION_LOST` before its work runs. A raw host commit also ends the transaction. An ordinary statement failure that leaves the transaction open allows further operations.
 - Catching the abort, opening a savepoint or starting a child transaction on the affected connection cannot revive the lost owner. An enclosing deduplicated call that swallowed the loss is stopped at its next liveness check.
 - End the failed owner’s scope. A newly acquired transaction on the same pooled connection can run operations again. A late call on an already completed client is refused without poisoning the new owner.
-- A managed `execute` handles its own rollback after transaction loss. The host decides whether its application operation can be attempted again and preserves the original identity and payload on retries.
+- Lucid attempts rollback for a managed `execute` after transaction loss. The host decides whether its application operation can be attempted again and preserves the original identity and payload on retries.
 - Watchers start at the first deduplicated call or an explicit `assertSupportedConnection` check. Arm them at application boot and after reopening a connection to cover earlier host queries. Await statements sequentially: unawaited queries may evade observation, and ordinary host queries on a lost transaction can autocommit. Do not continue issuing queries on a lost transaction.
 
 ## User flow
@@ -39,19 +39,21 @@ flowchart TD
     Q -->|Yes| L["Mark driver in lostConnections"]
     Q -->|No| N["No new loss mark"]
     L --> R["Next pool acquireSuccess clears mark for new owner"]
-    A["#executeInTransaction validates owner and connection; OperationFrameTracker.claim"] --> C["#runClaimed: #bindAndAssertOpenTransaction"]
+    A["#executeInTransaction validates owner and connection; OperationFrameTracker.claim"] --> P["Validate the replay policy and limits, and snapshot identity and payload"]
+    P -->|Invalid input| E2
+    P -->|Valid input| C["#runClaimed: #bindAndAssertOpenTransaction"]
     C --> K{"Lucid client already completed?"}
     K -->|Yes| E["E_TRANSACTION_LOST; release frame"]
     K -->|No| D{"Driver reports open transaction and is not marked lost?"}
     L -.-> D
     D -->|No| E
-    D -->|Yes| F["Proceed with writer lock, validation, savepoint and deduplicated work"]
+    D -->|Yes| F["ReceiptSchema.lockAndVerify takes the writer lock and verifies the required receipt indexes before savepoint and work"]
     F --> G{"Liveness check or statement failure?"}
     G -->|Before savepoint opens| E2["Propagate error; release frame"]
-    G -->|After savepoint opens| H["Unwind children; attempt savepoint cleanup; preserve original error; release frame"]
+    G -->|After savepoint opens| H["Unwind children; attempt savepoint cleanup; release frame and reject"]
     G -->|None| I["Release savepoint"]
     I -->|Fails| H
     I -->|Succeeds| J["Release frame; return provisional outcome"]
 ```
 
-**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L55), [#bindAndAssertOpenTransaction](../src/receipts.ts#L271), [#runClaimed](../src/receipts.ts#L333), [E_TRANSACTION_LOST](../src/errors.ts#L139).
+**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L55), [#bindAndAssertOpenTransaction](../src/receipts.ts#L324), [#runClaimed](../src/receipts.ts#L390), [E_TRANSACTION_LOST](../src/errors.ts#L142).
