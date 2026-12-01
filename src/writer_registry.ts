@@ -7,42 +7,51 @@ export interface LucidConnection {
   once(event: 'disconnect', listener: () => void): unknown
 }
 
-/**
- * Tracks SQLite files by real path and the open Lucid connections that ran operations against them.
- */
+interface WriterClaim {
+  client: unknown
+}
+
+type WriterState = { kind: 'available' } | { kind: 'registered'; writer: LucidConnection }
+
+/** Tracks the one active Lucid writer per SQLite real path. */
 export class WriterRegistry {
-  #writersByDatabasePath = new Map<string, Set<LucidConnection>>()
+  #writersByDatabasePath = new Map<string, LucidConnection>()
+  #claimsByWriter = new WeakMap<LucidConnection, Map<string, WriterClaim>>()
+
+  #state(file: string): WriterState {
+    const writer = this.#writersByDatabasePath.get(file)
+    // Recover if the host removed Lucid's disconnect listeners before closing the pool.
+    if (writer?.client === undefined) return { kind: 'available' }
+    const claim = this.#claimsByWriter.get(writer)?.get(file)
+    if (claim?.client !== writer.client) return { kind: 'available' }
+    return { kind: 'registered', writer }
+  }
 
   has(file: string) {
-    return this.#writersByDatabasePath.has(file)
+    return this.#state(file).kind === 'registered'
   }
 
+  /** Claims the file for the connection's current pool. Reconnecting creates a new pool. */
   register(file: string, connection: LucidConnection) {
-    const writers = this.#writersByDatabasePath.get(file) ?? new Set<LucidConnection>()
-    // Fallback for a close that never emitted 'disconnect' (for example a listener removed by the host).
-    for (const writer of writers) {
-      if (writer.client === undefined) writers.delete(writer)
-    }
-    const other = [...writers].find((writer) => writer !== connection)
-    if (other) {
+    const state = this.#state(file)
+    if (state.kind === 'registered') {
+      if (state.writer === connection) return
       throw new RuntimeException(
-        `SQLite connections "${other.name}" and "${connection.name}" share ${file}; run guarded commands through one connection`
+        `SQLite connections "${state.writer.name}" and "${connection.name}" share ${file}; run guarded commands through one connection`
       )
     }
-    if (!writers.has(connection)) {
-      writers.add(connection)
-      // Lucid emits it once the connection's pool is destroyed (manager.close, closeAll, patch).
-      connection.once('disconnect', () => this.#release(file, connection))
-    }
-    this.#writersByDatabasePath.set(file, writers)
-  }
-
-  /** Forgets a closed connection, and its file once no open connection uses it. */
-  #release(file: string, connection: LucidConnection) {
-    const writers = this.#writersByDatabasePath.get(file)
-    if (!writers) return
-    writers.delete(connection)
-    if (writers.size === 0) this.#writersByDatabasePath.delete(file)
+    const claims = this.#claimsByWriter.get(connection) ?? new Map<string, WriterClaim>()
+    const claim = { client: connection.client }
+    // Lucid clears its client before emitting the event. An old callback cannot release a new pool.
+    connection.once('disconnect', () => {
+      if (this.#writersByDatabasePath.get(file) === connection && claims.get(file) === claim) {
+        this.#writersByDatabasePath.delete(file)
+        claims.delete(file)
+      }
+    })
+    claims.set(file, claim)
+    this.#claimsByWriter.set(connection, claims)
+    this.#writersByDatabasePath.set(file, connection)
   }
 }
 

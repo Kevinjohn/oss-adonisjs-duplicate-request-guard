@@ -30,12 +30,7 @@ async function prepareOperations() {
   }
 }
 
-test.group('savepoint frame outcomes', (group) => {
-  group.each.teardown(() => {
-    internalHooks.onClosing = undefined
-    internalHooks.onUnwind = undefined
-  })
-
+test.group('savepoint frame outcomes', () => {
   test('a frame cannot release a savepoint before opening it or advance after retirement', async ({
     assert,
   }) => {
@@ -65,7 +60,7 @@ test.group('savepoint frame outcomes', (group) => {
     let childResult: Promise<PromiseSettledResult<unknown>[]> | undefined
     const parentError = new Error('Parent notes operation failed')
 
-    internalHooks.onUnwind = deliverRelease.fire
+    using hooks = internalHooks.scope({ onUnwind: deliverRelease.fire })
     const [parentOutcome, childOutcome] = await awaitWithDeadline(
       client.transaction(async (trx) => {
         const rawQuery = trx.rawQuery.bind(trx)
@@ -99,7 +94,7 @@ test.group('savepoint frame outcomes', (group) => {
             throw parentError
           }
           const parentResult = await Promise.allSettled([
-            requestDeduplicator.executeIn(trx, parent.operation, clarkInput(1)),
+            hooks.run(() => requestDeduplicator.executeIn(trx, parent.operation, clarkInput(1))),
           ])
           return [...parentResult, ...((await childResult) ?? [])]
         } finally {
@@ -148,15 +143,17 @@ test.group('savepoint frame outcomes', (group) => {
       ])
       throw new Error('Parent notes operation failed')
     }
-    internalHooks.onClosing = () => {
-      closingCalls++
-    }
-    internalHooks.onUnwind = deliverAuthorization.fire
+    using hooks = internalHooks.scope({
+      onClosing() {
+        closingCalls++
+      },
+      onUnwind: deliverAuthorization.fire,
+    })
 
     const outcomes = await awaitWithDeadline(
       client.transaction(async (trx) => {
         const parentResult = await Promise.allSettled([
-          requestDeduplicator.executeIn(trx, parent.operation, clarkInput(1)),
+          hooks.run(() => requestDeduplicator.executeIn(trx, parent.operation, clarkInput(1))),
         ])
         return [...parentResult, ...((await childResult) ?? [])]
       })

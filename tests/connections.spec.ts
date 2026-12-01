@@ -103,6 +103,48 @@ test.group('shared SQLite file detection', () => {
     assert.doesNotThrow(() => requestDeduplicator.assertSupportedConnection(db.connection()))
   })
 
+  test('the same Lucid object registers a new disconnect listener on reconnect', async ({
+    assert,
+  }) => {
+    const { db, file } = await createDatabase()
+    const client = db.connection()
+    requestDeduplicator.assertSupportedConnection(client)
+    const lucid = db.manager.get('sqlite')?.connection
+    if (!lucid) throw new Error('Expected a live SQLite writer')
+    // Simulate a host removing the registry's listener before closing its Lucid pool.
+    lucid.removeAllListeners('disconnect')
+    await lucid.disconnect()
+    lucid.connect()
+    requestDeduplicator.assertSupportedConnection(client)
+    assert.equal(lucid.listenerCount('disconnect'), 1)
+    assert.isTrue(writerRegistry.has(file))
+    await lucid.disconnect()
+    assert.isFalse(writerRegistry.has(file))
+  })
+
+  test('an old disconnect callback cannot release a newer registration for the same object', ({
+    assert,
+  }) => {
+    const registry = new WriterRegistry()
+    const listeners: (() => void)[] = []
+    const connection: LucidConnection = {
+      name: 'sqlite',
+      client: {},
+      once(_event, listener) {
+        listeners.push(listener)
+      },
+    }
+    const file = '/tmp/reconnected-writer.sqlite3'
+    registry.register(file, connection)
+    connection.client = {}
+    registry.register(file, connection)
+    assert.lengthOf(listeners, 2)
+    listeners[0]()
+    assert.isTrue(registry.has(file))
+    listeners[1]()
+    assert.isFalse(registry.has(file))
+  })
+
   test('a redundant disconnect event after the file entry was removed is ignored', ({ assert }) => {
     const registry = new WriterRegistry()
     let onDisconnect: (() => void) | undefined

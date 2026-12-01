@@ -10,6 +10,8 @@ import { stubsRoot } from './stubs/main.ts'
 const MIGRATION_IDENTITY = '_create_request_receipts_table'
 const MIGRATION_SUFFIX = `${MIGRATION_IDENTITY}.ts`
 
+type PublicationOutcome = { kind: 'completed' } | { kind: 'failed'; error: unknown }
+
 async function hasReceiptsMigration(migrationsPath: string): Promise<boolean> {
   const entries = await readdir(migrationsPath, { withFileTypes: true, recursive: true }).catch(
     (error: NodeJS.ErrnoException) => {
@@ -45,19 +47,27 @@ export async function configure(command: Configure) {
       `request receipts migration publication is already claimed; wait for configure to finish and rerun. If it stopped unexpectedly, remove the empty directory listed below before rerunning. Lock directory: ${claim}`
     )
   }
+  let outcome: PublicationOutcome = { kind: 'completed' }
   try {
     // Decide only while holding the claim; no other configure can publish concurrently.
     if (await hasReceiptsMigration(migrationsPath)) {
       command.logger.info('request receipts migration already exists, skipping')
-      return
+    } else {
+      const codemods = await command.createCodemods()
+      await codemods.makeUsingStub(stubsRoot, 'make/migration/create_request_receipts_table.stub', {
+        migration: {
+          filename: `${Date.now()}${MIGRATION_SUFFIX}`,
+        },
+      })
     }
-    const codemods = await command.createCodemods()
-    await codemods.makeUsingStub(stubsRoot, 'make/migration/create_request_receipts_table.stub', {
-      migration: {
-        filename: `${Date.now()}${MIGRATION_SUFFIX}`,
-      },
-    })
+  } catch (error) {
+    outcome = { kind: 'failed', error }
   } finally {
-    await rmdir(claim)
+    try {
+      await rmdir(claim)
+    } catch (error) {
+      if (outcome.kind === 'completed') outcome = { kind: 'failed', error }
+    }
   }
+  if (outcome.kind === 'failed') throw outcome.error
 }

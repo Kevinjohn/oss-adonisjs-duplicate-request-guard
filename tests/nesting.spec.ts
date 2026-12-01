@@ -404,11 +404,13 @@ test.group('nested operations must be awaited', () => {
       await active.fired
       throw new Error('parent batch failed')
     }
-    internalHooks.onUnwind = () => release.fire()
+    using hooks = internalHooks.scope({ onUnwind: release.fire })
     try {
       const result = await client.transaction(async (trx) => {
         const [parentResult] = await Promise.allSettled([
-          requestDeduplicator.executeIn(trx, parent.operation, makeAuthorizedOperationInput(1)),
+          hooks.run(() =>
+            requestDeduplicator.executeIn(trx, parent.operation, makeAuthorizedOperationInput(1))
+          ),
         ])
         const [childResult] = await Promise.allSettled([pending])
         return [parentResult, childResult] as const
@@ -420,7 +422,6 @@ test.group('nested operations must be awaited', () => {
       assert.equal(await countRows(client, 'notes'), 0)
     } finally {
       release.fire()
-      internalHooks.onUnwind = undefined
     }
   })
 
@@ -674,12 +675,7 @@ test.group('savepoint names', () => {
   })
 })
 
-test.group('no new children once an operation is closing', (group) => {
-  group.each.teardown(() => {
-    internalHooks.onUnwind = undefined
-    internalHooks.onClosing = undefined
-  })
-
+test.group('no new children once an operation is closing', () => {
   test('a child started while its parent unwinds is refused and nothing commits', async ({
     assert,
   }) => {
@@ -688,19 +684,26 @@ test.group('no new children once an operation is closing', (group) => {
     const parent = makeNamedOperation('notes.parent')
     const child = makeNamedOperation('notes.child')
     let late: Promise<unknown> = Promise.resolve()
-    parent.hooks.afterWork = ({ trx }) => {
-      // Runs in the parent's async context once its failure path has taken its list of children.
-      internalHooks.onUnwind = () => {
-        internalHooks.onUnwind = undefined
-        late = requestDeduplicator.executeIn(trx, child.operation, makeAuthorizedOperationInput(2))
-      }
+    parent.hooks.afterWork = () => {
       throw new Error('parent failed')
     }
     const [settled] = await awaitWithDeadline(
       client.transaction(async (trx) => {
-        await requestDeduplicator
-          .executeIn(trx, parent.operation, makeAuthorizedOperationInput(1))
-          .catch(() => null)
+        using hooks = internalHooks.scope({
+          onUnwind() {
+            // Runs in the parent's async context once its failure path has taken its list of children.
+            late = requestDeduplicator.executeIn(
+              trx,
+              child.operation,
+              makeAuthorizedOperationInput(2)
+            )
+          },
+        })
+        await hooks.run(() =>
+          requestDeduplicator
+            .executeIn(trx, parent.operation, makeAuthorizedOperationInput(1))
+            .catch(() => null)
+        )
         return Promise.allSettled([late])
       })
     )
@@ -723,20 +726,23 @@ test.group('no new children once an operation is closing', (group) => {
         )
       let late: Promise<unknown> = Promise.resolve()
       const outcome = await awaitWithDeadline(
-        client.transaction((trx) => {
-          // Runs in the parent's async context once it has started to complete or replay.
-          internalHooks.onClosing = () => {
-            internalHooks.onClosing = undefined
-            late = requestDeduplicator.executeIn(
+        client.transaction(async (trx) => {
+          using hooks = internalHooks.scope({
+            onClosing() {
+              // Runs in the parent's async context once it has started to complete or replay.
+              late = requestDeduplicator.executeIn(
+                trx,
+                child.operation,
+                makeAuthorizedOperationInput(2)
+              )
+            },
+          })
+          return await hooks.run(() =>
+            requestDeduplicator.executeIn(
               trx,
-              child.operation,
-              makeAuthorizedOperationInput(2)
+              parent.operation,
+              replay ? makeOperationInput(1) : makeAuthorizedOperationInput(1)
             )
-          }
-          return requestDeduplicator.executeIn(
-            trx,
-            parent.operation,
-            replay ? makeOperationInput(1) : makeAuthorizedOperationInput(1)
           )
         })
       )
@@ -748,11 +754,7 @@ test.group('no new children once an operation is closing', (group) => {
   }
 })
 
-test.group('an aborted branch admits and continues nothing', (group) => {
-  group.each.teardown(() => {
-    internalHooks.onUnwind = undefined
-  })
-
+test.group('an aborted branch admits and continues nothing', () => {
   /**
    * Parent work starts a child and fails once `ready` fires. The parent's unwind, after it has
    * marked its open children aborted, releases the child's barrier.
@@ -766,19 +768,18 @@ test.group('an aborted branch admits and continues nothing', (group) => {
     let pending: Promise<unknown> = Promise.resolve()
     parent.hooks.afterWork = async ({ trx }) => {
       pending = requestDeduplicator.executeIn(trx, child.operation, makeAuthorizedOperationInput(2))
-      internalHooks.onUnwind = () => {
-        internalHooks.onUnwind = undefined
-        release.fire()
-      }
       await ready.fired
       throw new Error('parent failed')
     }
     const run = async (client: Awaited<ReturnType<typeof createDatabase>>['client']) => {
       for (const sequenceNumber of [1, 2, 3]) await addProof(client, `p${sequenceNumber}`)
+      using hooks = internalHooks.scope({ onUnwind: release.fire })
       const host = await awaitWithDeadline(
         client.transaction(async (trx) => {
           const result = await Promise.allSettled([
-            requestDeduplicator.executeIn(trx, parent.operation, makeAuthorizedOperationInput(1)),
+            hooks.run(() =>
+              requestDeduplicator.executeIn(trx, parent.operation, makeAuthorizedOperationInput(1))
+            ),
           ])
           return [...result, ...(await Promise.allSettled([pending]))]
         })

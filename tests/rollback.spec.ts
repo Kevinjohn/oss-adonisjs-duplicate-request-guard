@@ -13,6 +13,7 @@ import {
   listReceipts,
   makeSignal,
   awaitWithDeadline,
+  readOutcomeCode,
 } from './helpers.ts'
 
 test.group('a failed execute never leaves a pending row', () => {
@@ -83,6 +84,115 @@ test.group('a failed execute never leaves a pending row', () => {
 })
 
 test.group('cleanup never masks the original error', () => {
+  test('a throwing unwind hook lets the child settle and keeps the original failure', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    const parent = makeNamedOperation('notes.parent')
+    const child = makeNamedOperation('notes.child')
+    const childInWork = makeSignal()
+    const release = makeSignal()
+    const originalFailure = new Error('parent work failed')
+    const hookFailure = new Error('unwind hook failed')
+    const input = (sequenceNumber: number) => ({
+      ...makeAuthorizedOperationInput(sequenceNumber),
+      actorId: 'barbara-gordon',
+    })
+    await client
+      .table('memberships')
+      .insert({ scope_id: 's1', user_id: 'barbara-gordon', role: 'owner' })
+    for (const token of ['p1', 'p2']) await addProof(client, token, 'barbara-gordon')
+    let childResult: Promise<PromiseSettledResult<unknown>[]> | undefined
+    let childFinishedWork = false
+    let unwindCalls = 0
+    child.hooks.beforeWork = async () => {
+      childInWork.fire()
+      await release.fired
+    }
+    child.hooks.afterWork = () => {
+      childFinishedWork = true
+    }
+    parent.hooks.afterWork = async ({ trx }) => {
+      childResult = Promise.allSettled([
+        requestDeduplicator.executeIn(trx, child.operation, input(2)),
+      ])
+      await Promise.race([
+        childInWork.fired,
+        childResult.then(([outcome]) => {
+          throw new Error('Child settled before reaching work', { cause: outcome })
+        }),
+      ])
+      throw originalFailure
+    }
+    using hooks = internalHooks.scope({
+      onUnwind() {
+        if (++unwindCalls === 1) {
+          release.fire()
+          throw hookFailure
+        }
+      },
+    })
+    const results = await awaitWithDeadline(
+      client.transaction(async (trx) => {
+        const [parentOutcome] = await Promise.allSettled([
+          hooks.run(() => requestDeduplicator.executeIn(trx, parent.operation, input(1))),
+        ])
+        try {
+          assert.strictEqual(
+            parentOutcome.status === 'rejected' && parentOutcome.reason,
+            originalFailure
+          )
+          assert.isTrue(childFinishedWork)
+          const [childOutcome] = (await childResult) ?? []
+          assert.equal(readOutcomeCode(childOutcome), 'E_UNAWAITED_NESTED_OPERATION')
+          assert.strictEqual(
+            originalFailure.cause,
+            childOutcome.status === 'rejected' && childOutcome.reason
+          )
+          await trx.table('notes').insert({ scope_id: 's1', body: 'host write' })
+        } finally {
+          release.fire()
+          await childResult
+        }
+        return await trx.from('notes').select('body')
+      })
+    )
+    assert.deepEqual(results, [{ body: 'host write' }])
+    assert.deepEqual(await client.from('notes').select('body'), results)
+    assert.deepEqual(await listReceiptStates(client), [])
+  })
+
+  test('disposed hook scopes ignore late work and leave independent scopes active', async ({
+    assert,
+  }) => {
+    const release = makeSignal()
+    const calls: string[] = []
+    using other = internalHooks.scope({
+      onClosing: () => {
+        calls.push('other')
+      },
+    })
+    let pending: Promise<void>
+    {
+      using first = internalHooks.scope({
+        onClosing: () => {
+          calls.push('first')
+        },
+      })
+      pending = first.run(async () => {
+        internalHooks.emitClosing()
+        await release.fired
+        internalHooks.emitClosing()
+      })
+      other.run(() => internalHooks.emitClosing())
+      internalHooks.emitClosing()
+    }
+    release.fire()
+    await pending
+    other.run(() => internalHooks.emitClosing())
+    assert.deepEqual(calls, ['first', 'other', 'other'])
+  })
+
   test('a transaction SQLite already rolled back rethrows the original error', async ({
     assert,
   }) => {
@@ -112,19 +222,7 @@ test.group('cleanup never masks the original error', () => {
   })
 })
 
-test.group('an aborted child never commits without its receipt', (group) => {
-  group.each.teardown(() => {
-    internalHooks.onUnwind = undefined
-  })
-
-  /** Releases the barrier once the parent's unwind has marked its open children aborted. */
-  function releaseOnUnwind(release: () => void) {
-    internalHooks.onUnwind = () => {
-      internalHooks.onUnwind = undefined
-      release()
-    }
-  }
-
+test.group('an aborted child never commits without its receipt', () => {
   /**
    * Parent work: Promise.all of a child operation held in its `work` and a validation that rejects
    * once the child is there. The child resumes, and writes, only after the parent has aborted it.
@@ -145,7 +243,6 @@ test.group('an aborted child never commits without its receipt', (group) => {
       state.childSettledWhenNextRan = state.childSettled
     }
     parent.hooks.afterWork = async ({ trx }) => {
-      releaseOnUnwind(release.fire)
       childRun = requestDeduplicator.executeIn(
         trx,
         child.operation,
@@ -162,7 +259,14 @@ test.group('an aborted child never commits without its receipt', (group) => {
         }),
       ])
     }
-    return { parent, child, next, state, childSettled: () => Promise.allSettled([childRun]) }
+    return {
+      parent,
+      child,
+      next,
+      state,
+      release,
+      childSettled: () => Promise.allSettled([childRun]),
+    }
   }
 
   for (const waits of [true, false]) {
@@ -171,13 +275,16 @@ test.group('an aborted child never commits without its receipt', (group) => {
     }) => {
       const { client } = await createDatabase()
       for (const sequenceNumber of [1, 2, 3]) await addProof(client, `p${sequenceNumber}`)
-      const { parent, child, next, state, childSettled } = probe()
+      const { parent, child, next, state, release, childSettled } = probe()
+      using hooks = internalHooks.scope({ onUnwind: release.fire })
       let parentError = ''
       let parentCause: unknown
       await awaitWithDeadline(
         client.transaction(async (trx) => {
-          parentError = await requestDeduplicator
-            .executeIn(trx, parent.operation, makeAuthorizedOperationInput(1))
+          parentError = await hooks
+            .run(() =>
+              requestDeduplicator.executeIn(trx, parent.operation, makeAuthorizedOperationInput(1))
+            )
             .then(
               () => 'fulfilled',
               (error: Error) => {
@@ -222,7 +329,6 @@ test.group('an aborted child never commits without its receipt', (group) => {
     }
     let childCode = ''
     parent.hooks.afterWork = async ({ trx }) => {
-      releaseOnUnwind(release.fire)
       const nested = requestDeduplicator
         .executeIn(trx, child.operation, makeAuthorizedOperationInput(2))
         .catch((error: { code?: string }) => {
@@ -230,10 +336,13 @@ test.group('an aborted child never commits without its receipt', (group) => {
         })
       await Promise.all([nested, inAccess.fired.then(() => Promise.reject(new Error('invalid')))])
     }
+    using hooks = internalHooks.scope({ onUnwind: release.fire })
     await awaitWithDeadline(
       client.transaction((trx) =>
-        requestDeduplicator
-          .executeIn(trx, parent.operation, makeAuthorizedOperationInput(1))
+        hooks
+          .run(() =>
+            requestDeduplicator.executeIn(trx, parent.operation, makeAuthorizedOperationInput(1))
+          )
           .catch(() => null)
       )
     )
