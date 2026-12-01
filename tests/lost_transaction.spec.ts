@@ -325,13 +325,23 @@ test.group('only the transaction that was lost is refused', () => {
     await client.rawQuery('PRAGMA foreign_keys = ON')
     const options = { enforceForeignCheck: false } as unknown as { isolationLevel?: never }
 
+    const openDuringCommit: { driver: boolean | undefined; watcher: boolean }[] = []
     const connection = await client.transaction(async (trx) => {
       const driver = await acquireBoundDriverConnection(trx)
       watcher.trackBoundConnection(trx, driver)
-      assert.isTrue(driver.inTransaction)
+      assert.isTrue(watcher.isTransactionOpen(driver))
+      client.getWriteClient().client.on('query', ({ sql }: { sql: string }) => {
+        if (sql === 'COMMIT;') {
+          openDuringCommit.push({
+            driver: driver.inTransaction,
+            watcher: watcher.isTransactionOpen(driver),
+          })
+        }
+      })
       return driver
     }, options)
 
+    assert.deepEqual(openDuringCommit, [{ driver: true, watcher: false }])
     assert.isFalse(connection.inTransaction)
     assert.isFalse(watcher.isLost(connection))
     assert.deepEqual(await client.rawQuery('PRAGMA foreign_keys'), [{ foreign_keys: 1 }])

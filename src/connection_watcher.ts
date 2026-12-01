@@ -103,9 +103,9 @@ export class ConnectionWatcher {
     }
     knexClient.on('query', (query) => {
       const connection = watch.connection
-      if (!connection || this.isLost(connection)) return
+      if (!connection) return
       if (connection.inTransaction === true) {
-        this.#states.set(connection, { kind: 'in_transaction', completion: ownerCompletion(query) })
+        this.#observeOpenTransaction(connection, ownerCompletion(query))
       } else {
         // A new query can start before the previous runner reports its response.
         observeTransaction(connection)
@@ -121,15 +121,31 @@ export class ConnectionWatcher {
     return watch
   }
 
+  #observeOpenTransaction(connection: DriverConnection, completion: OwnerCompletion) {
+    const state = this.#states.get(connection)
+    if (state?.kind === 'lost') return
+    // Any new transaction before the previous owner's lease ends is still on the old lease.
+    const completing = state?.kind === 'in_transaction' && state.completion !== 'none'
+    this.#states.set(
+      connection,
+      completing ? { kind: 'lost' } : { kind: 'in_transaction', completion }
+    )
+  }
+
   trackBoundConnection(trx: TransactionClientContract, connection: DriverConnection) {
     // The watcher may be armed after the pool handed this connection out.
     this.watch(trx).connection = connection
-    if (this.isLost(connection)) return
-    this.#states.set(
-      connection,
+    if (connection.inTransaction === true) this.#observeOpenTransaction(connection, 'none')
+    else this.#states.set(connection, { kind: 'lost' })
+  }
+
+  /** The bound transaction still owns an open SQLite transaction and has not started ending it. */
+  isTransactionOpen(connection: DriverConnection) {
+    const state = this.#states.get(connection)
+    return (
+      state?.kind === 'in_transaction' &&
+      state.completion === 'none' &&
       connection.inTransaction === true
-        ? { kind: 'in_transaction', completion: 'none' }
-        : { kind: 'lost' }
     )
   }
 

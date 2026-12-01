@@ -335,11 +335,7 @@ class RequestDeduplicator {
   }
 
   #assertOpenTransaction(trx: TransactionClientContract, connection: DriverConnection) {
-    if (
-      trx.isCompleted ||
-      connection.inTransaction !== true ||
-      this.#connections.isLost(connection)
-    ) {
+    if (trx.isCompleted || !this.#connections.isTransactionOpen(connection)) {
       throw new E_TRANSACTION_LOST()
     }
   }
