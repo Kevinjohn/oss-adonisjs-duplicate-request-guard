@@ -19,6 +19,18 @@ pnpm install
 pnpm quick:test
 ```
 
+The standalone install and test suite do not require Account Kit. To run the optional
+Account Kit integration with Node 24 and the pinned pnpm version:
+
+```sh
+bash bin/account_kit_integration.sh
+pnpm build
+bash bin/account_kit_integration.sh built
+```
+
+The fixture installs its own pinned dependencies in a temporary directory. CI runs both modes
+with the standard and latest supported peers.
+
 ## Checks
 
 Run the repository scripts, not the bare tools. They carry the flags used by CI.

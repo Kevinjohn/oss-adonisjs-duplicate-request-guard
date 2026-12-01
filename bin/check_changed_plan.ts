@@ -30,7 +30,10 @@ const formatterInputs = [
   /^package\.json$/,
 ]
 
-const isSpec = (path: string) => /^tests\/.+\.spec\.ts$/.test(path)
+const isSpec = (path: string) =>
+  /^tests\/.+\.spec\.ts$/.test(path) && !path.startsWith('tests/fixtures/')
+const isAccountKitIntegration = (path: string) =>
+  path.startsWith('tests/fixtures/account-kit/') || path === 'bin/account_kit_integration.sh'
 const isTypeScript = (path: string) => /\.[cm]?tsx?$/.test(path)
 const isEslintIgnored = (path: string) => /^(stubs|tests\/fixtures|tmp)\//.test(path)
 const isLintable = (path: string) =>
@@ -55,8 +58,9 @@ export function planChangedChecks(
   const present = changes.filter((change) => !change.deleted).map((change) => change.path)
   const formattable = present.filter((path) => path !== 'pnpm-lock.yaml')
   const specs = present.filter(isSpec)
-  const shouldRunFullSuite = specs.length < changes.length
-  const packageChanged = paths.some((path) => !isOutsidePackage(path))
+  const standalonePaths = paths.filter((path) => !isAccountKitIntegration(path))
+  const shouldRunFullSuite = specs.length < standalonePaths.length
+  const packageChanged = standalonePaths.some((path) => !isOutsidePackage(path))
   const formatAll = paths.some((path) => formatterInputs.some((input) => input.test(path)))
 
   const buildCheckStep = (
@@ -102,7 +106,7 @@ export function planChangedChecks(
     // The repository's own lint script carries the zero-warning limit for every caller.
     buildCheckStep(paths.some(isLintable), 'no lintable files changed', 'lint', ['pnpm', 'lint']),
     buildCheckStep(
-      paths.some(
+      standalonePaths.some(
         (path) =>
           (isTypeScript(path) && !isEslintIgnored(path)) ||
           path === 'tsconfig.json' ||
@@ -125,6 +129,14 @@ export function planChangedChecks(
             },
           ]),
     buildSuiteStep(packageChanged, 'no package source changed', 'build', ['pnpm', 'build']),
+    ...(paths.some(isAccountKitIntegration)
+      ? [
+          {
+            label: 'Account Kit integration',
+            skip: 'opt in with bash bin/account_kit_integration.sh (CI runs both modes)',
+          },
+        ]
+      : []),
   ]
 }
 

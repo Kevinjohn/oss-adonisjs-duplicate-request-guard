@@ -1,4 +1,6 @@
+import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -11,12 +13,18 @@ import { AccountKit, defineConfig as defineKitConfig } from '@kevinjohn/adonisjs
 import { createSqlUsersAdapter } from '@kevinjohn/adonisjs-account-kit/adapters/sql'
 import { defineConfig as defineLimiterConfig, stores } from '@adonisjs/limiter'
 
-const packageRoot = new URL('../', import.meta.url)
+const packageRoot = new URL('../../../../', import.meta.url)
 const self = '@kevinjohn/adonisjs-request-deduplication'
+const accountKit = '@kevinjohn/adonisjs-account-kit'
+const fixtureRequire = createRequire(import.meta.url)
+const kitRequire = createRequire(import.meta.resolve(accountKit))
+for (const peer of ['@adonisjs/core', '@adonisjs/lucid']) {
+  assert.equal(kitRequire.resolve(peer), fixtureRequire.resolve(peer), `Shared ${peer} instance`)
+}
 const packageEntry = process.env.TEST_BUILT_GUARD === '1' ? 'build/index.js' : 'index.ts'
 export const fixturePackage = (await import(
   new URL(packageEntry, packageRoot).href
-)) as typeof import('../index.ts')
+)) as typeof import('../../../../index.ts')
 const importer = (specifier: string) =>
   specifier === self ? Promise.resolve(fixturePackage) : import(specifier)
 
@@ -138,7 +146,7 @@ async function boot(
       rcFileContents: { providers: [], commands: [async () => new ListLoader([Configure])] },
     })
     .create(pathToFileURL(`${root}/`), { importer })
-  await configurer.ace().handle(['configure', '@kevinjohn/adonisjs-account-kit'])
+  await configurer.ace().handle(['configure', accountKit])
   await configurer.ace().handle(['configure', self])
 
   const file = join(root, 'db.sqlite3')

@@ -16,6 +16,7 @@ on:
       - 'src/**'
       - 'stubs/**'
       - 'tests/**'
+      - bin/account_kit_integration.sh
       - bin/test.ts
       - .github/workflows/compat.yml
 
@@ -50,7 +51,7 @@ jobs:
           pnpm list --depth 0 $PEER_NAMES
       - run: pnpm test
       - run: pnpm build
-      - name: Test built guard with Account Kit
+      - name: Test source and built guard with Account Kit on latest peers
         env:
-          TEST_BUILT_GUARD: '1'
-        run: pnpm quick:test --files tests/kit.spec.ts
+          ACCOUNT_KIT_LATEST_PEERS: '1'
+        run: bash bin/account_kit_integration.sh both
