@@ -22,9 +22,10 @@ application writes, so failed work leaves no receipt behind and retries run clea
   Lucid transaction and savepoint as `work`.
 - **Composes with existing transactions.** Use `execute()` when the package owns the transaction, or
   `executeIn(trx, ...)` inside an outer transaction (such as Account Kit's `withCurrent`).
-- **Explicit replay visibility.** `authorizeAccess` runs on every call. Each operation chooses
-  whether it covers replay visibility or needs a separate `authorizeReplay` check.
-  `parseAuthorization` and `authorizeExecute` run only on fresh execution.
+- **Explicit replay visibility.** Each operation chooses one replay policy. The guard checks
+  current access before reservation once input and receipt schema validation pass, the savepoint
+  opens, and the operation passes its liveness check. The optional `parseAuthorization` and
+  `authorizeExecute` callbacks run only on fresh execution.
 - **Scoped per actor and operation.** A reused `commandId` or `requestKey` finds a receipt in the
   namespace for that actor and operation name. The hash covers `scopeId` and the payload, so changing
   the scope or payload while reusing either identifier conflicts.
@@ -46,7 +47,8 @@ node ace configure @kevinjohn/adonisjs-request-deduplication
 `database/migrations`. If the Lucid connection sets `migrations.paths`, include the publication
 directory there or move the migration into one of those paths. Then run `node ace migration:run`.
 The receipt table must have full unique indexes on `(operation, command_id)` and
-`(operation, request_key)`, as created by the published migration. If either is missing or
+`(operation, request_key)`, with BINARY collation on both columns of each index, as created by
+the published migration. If either is missing or
 incompatible, execution throws `E_RECEIPT_SCHEMA` before calling `authorizeAccess`.
 
 For `0.3.1` and earlier under the old package name, see the
@@ -97,16 +99,20 @@ const limits = { maxPayloadBytes: 16_384, maxResultBytes: 16_384 }
 return requestDeduplicator.execute(db.connection(), createNote, input, limits)
 ```
 
-The first call returns `{ result: { noteId }, replayed: false }`; a retry with the same identity,
-scope and payload returns `{ result: { noteId }, replayed: true }` without inserting a second row.
+The first call returns `{ result: { noteId }, replayed: false }`. The example assumes an actor
+with access to their own notes can still read any note ID returned by this operation. With access
+still allowed, a retry with the same identity, scope and payload returns
+`{ result: { noteId }, replayed: true }` without inserting a second row.
 After `authorizeAccess`, the guard attempts to reserve a receipt. A matching completed receipt
-uses the replay policy. A fresh reservation runs `parseAuthorization` → `authorizeExecute` →
-`work` → complete.
+must contain readable JSON within the result byte limit before the replay policy is applied.
+A fresh reservation runs `parseAuthorization` and then `authorizeExecute` when configured,
+followed by `work` and receipt completion.
 
 ## Replay visibility
 
 Every `Operation` passed to `execute` or `executeIn` must select exactly one replay policy.
-Missing or invalid policies throw `InvalidArgumentsException` before any host callback runs.
+Providing both, neither, or an invalid policy throws `InvalidArgumentsException` before any
+operation callback runs.
 
 - Set `replayVisibility: 'covered-by-access'` if passing `authorizeAccess` means the actor can
   read the entire stored result now.
@@ -122,8 +128,8 @@ or throw the host's access exception to deny it. The replacement must match the 
 When upgrading an operation that previously omitted `authorizeReplay`, choose a policy based
 on its current access checks. Existing `authorizeReplay(context, result)` callbacks can keep
 their parameters and continue to allow by returning nothing or deny by throwing. Return values
-other than a redaction or `undefined` now throw `InvalidArgumentsException`. Existing receipts
-support the new policies without a database migration.
+other than a redaction or `undefined` now throw `InvalidArgumentsException`. The new policies use existing receipts. A compatible receipts
+schema needs no new migration.
 
 ## Contracts
 
@@ -135,10 +141,16 @@ support the new policies without a database migration.
   retries its transaction. Use the supplied `trx` for database work. For email or webhook delivery,
   write an outbox row in `trx` and let a separate process deliver it.
 - **Sequence work on the transaction.** Pass the active `trx` to `executeIn(trx, ...)` and await
-  it before issuing any other query on that transaction. A host query issued while the operation
-  is open participates in its savepoint and rolls back if the operation fails. Concurrent
-  siblings on one `trx` fail fast with `E_CONCURRENT_OPERATION`. Await nested calls inside their
-  parent callback too.
+  it before issuing any other query on that transaction. Input snapshot, transaction binding,
+  writer lock and schema checks, or opening the savepoint can fail before the access callback.
+  Host queries issued after the savepoint opens and before it is released participate in that
+  savepoint. If the operation fails, the guard attempts savepoint cleanup, which can itself fail.
+  Concurrent siblings on one `trx` fail fast with `E_CONCURRENT_OPERATION`. Await nested calls
+  inside their parent callback too.
+- **Finish the host transaction.** An `executeIn` result is provisional. The host decides whether
+  to commit the receipt and surrounding writes together or roll them back. If the operation
+  rejects, the host decides whether to continue and commit a still-usable transaction or roll
+  back. Stop querying if the transaction has ended.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
   once clients will no longer retry.
 
@@ -162,7 +174,7 @@ pending receipts. The diagnostic uses `updatedRowCount: 2` for any count above o
   covers savepoint unwinding and aborted nested operations. The
   [tagged v0.5.0 guide](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.5.0/README.md#contracts)
   documents SQLite writer locking.
-- **Runnable example**: [API notes controller](https://github.com/Kevinjohn/oss-adonisjs-starter-examples/blob/v0.19.0/apps/api/app/controllers/notes_controller.ts)
+- **Runnable example using request deduplication v0.6.0**: [API notes controller](https://github.com/Kevinjohn/oss-adonisjs-starter-examples/blob/v0.19.0/apps/api/app/controllers/notes_controller.ts)
   in [Starter Examples](https://github.com/Kevinjohn/oss-adonisjs-starter-examples).
 - **Project files**: [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md),
   [SECURITY.md](SECURITY.md).
