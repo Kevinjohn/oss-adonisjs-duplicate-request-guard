@@ -1,14 +1,17 @@
 import { RuntimeException } from '@adonisjs/core/exceptions'
 
-/** A Lucid connection: `client` is its knex instance, unset once the connection is closed. */
+interface WritePool {
+  on(event: 'poolDestroySuccess', listener: () => void): void
+}
+
+/** The active write pool is cleared when Lucid or Knex closes it. */
 export interface LucidConnection {
   name: string
-  client?: unknown
-  once(event: 'disconnect', listener: () => void): unknown
+  pool: WritePool | null | undefined
 }
 
 interface WriterClaim {
-  client: unknown
+  pool: WritePool
 }
 
 type WriterState = { kind: 'available' } | { kind: 'registered'; writer: LucidConnection }
@@ -20,10 +23,10 @@ export class WriterRegistry {
 
   #state(file: string): WriterState {
     const writer = this.#writersByDatabasePath.get(file)
-    // Recover if the host removed Lucid's disconnect listeners before closing the pool.
-    if (writer?.client === undefined) return { kind: 'available' }
+    // Recover when Knex cleared or replaced a pool whose destruction callback was removed.
+    if (!writer?.pool) return { kind: 'available' }
     const claim = this.#claimsByWriter.get(writer)?.get(file)
-    if (claim?.client !== writer.client) return { kind: 'available' }
+    if (claim?.pool !== writer.pool) return { kind: 'available' }
     return { kind: 'registered', writer }
   }
 
@@ -40,10 +43,14 @@ export class WriterRegistry {
         `SQLite connections "${state.writer.name}" and "${connection.name}" share ${file}; run guarded commands through one connection`
       )
     }
+    const pool = connection.pool
+    if (!pool)
+      throw new RuntimeException(`SQLite connection "${connection.name}" has no write pool`)
     const claims = this.#claimsByWriter.get(connection) ?? new Map<string, WriterClaim>()
-    const claim = { client: connection.client }
-    // Lucid clears its client before emitting the event. An old callback cannot release a new pool.
-    connection.once('disconnect', () => {
+    const claim = { pool }
+    // Lucid emits the same disconnect event for a read pool and clears its connection listeners.
+    // The write pool reports its own destruction and removes its listeners afterwards.
+    pool.on('poolDestroySuccess', () => {
       if (this.#writersByDatabasePath.get(file) === connection && claims.get(file) === claim) {
         this.#writersByDatabasePath.delete(file)
         claims.delete(file)
