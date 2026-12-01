@@ -1,5 +1,5 @@
 import { test } from '@japa/runner'
-import { requestDeduplicator } from '../index.ts'
+import { errors, requestDeduplicator } from '../index.ts'
 import { OperationFrameTracker } from '../src/operation_frame_tracker.ts'
 import { internalHooks } from '../src/receipts.ts'
 import {
@@ -45,10 +45,13 @@ test.group('savepoint frame outcomes', (group) => {
       const frame = frames.claim(trx)
       assert.throws(
         () => frames.advance(frame, 'releaseSavepoint'),
-        /Invalid operation frame transition/
+        errors.E_INVALID_OPERATION_FRAME_TRANSITION
       )
       frames.release(frame)
-      assert.throws(() => frames.advance(frame, 'bind'), /Invalid operation frame transition/)
+      assert.throws(
+        () => frames.advance(frame, 'bind'),
+        errors.E_INVALID_OPERATION_FRAME_TRANSITION
+      )
     })
   })
 
@@ -170,39 +173,83 @@ test.group('savepoint frame outcomes', (group) => {
   })
 
   for (const command of ['SAVEPOINT ', 'RELEASE SAVEPOINT ']) {
-    test(`a failed ${command.trim()} preserves its error and leaves rollback to the transaction owner`, async ({
+    test(`a failed ${command.trim()} lets the host catch the error and commit unrelated work`, async ({
       assert,
     }) => {
       const { client, parent } = await prepareOperations()
       const originalError = new Error(`${command.trim()} failed`)
       const rollbacks: string[] = []
+      let failed = false
 
-      const outcome = await client
-        .transaction(async (trx) => {
-          const rawQuery = trx.rawQuery.bind(trx)
-          trx.rawQuery = new Proxy(rawQuery, {
-            apply(target, receiver, args) {
-              const sql = String(args[0])
-              if (sql.startsWith(command)) return Promise.reject(originalError)
-              if (sql.startsWith('ROLLBACK TO SAVEPOINT ')) rollbacks.push(sql)
-              return Reflect.apply(target, receiver, args)
-            },
-          })
-          try {
-            return await requestDeduplicator.executeIn(trx, parent.operation, clarkInput(1))
-          } finally {
-            trx.rawQuery = rawQuery
-          }
+      const outcome = await client.transaction(async (trx) => {
+        const rawQuery = trx.rawQuery.bind(trx)
+        trx.rawQuery = new Proxy(rawQuery, {
+          apply(target, receiver, args) {
+            const sql = String(args[0])
+            if (sql.startsWith(command) && !failed) {
+              failed = true
+              return Promise.reject(originalError)
+            }
+            if (sql.startsWith('ROLLBACK TO SAVEPOINT ')) rollbacks.push(sql)
+            return Reflect.apply(target, receiver, args)
+          },
         })
-        .catch((error: unknown) => error)
+        try {
+          const failure: unknown = await requestDeduplicator
+            .executeIn(trx, parent.operation, clarkInput(1))
+            .catch((error: unknown) => error)
+          await trx.table('notes').insert({ scope_id: 's1', body: 'Host note' })
+          return failure
+        } finally {
+          trx.rawQuery = rawQuery
+        }
+      })
 
       assert.strictEqual(outcome, originalError)
-      assert.lengthOf(rollbacks, 0)
-      assert.equal(parent.calls.work, command === 'SAVEPOINT ' ? 0 : 1)
       assert.deepEqual(await listReceiptStates(client), [])
-      assert.equal(await countRows(client, 'notes'), 0)
+      const notes = await client.from('notes').select('body')
+      assert.deepEqual(notes, [{ body: 'Host note' }])
+      assert.lengthOf(rollbacks, command === 'SAVEPOINT ' ? 0 : 1)
+      assert.equal(parent.calls.work, command === 'SAVEPOINT ' ? 0 : 1)
       const retry = await requestDeduplicator.execute(client, parent.operation, clarkInput(1))
       assert.isFalse(retry.replayed)
     })
   }
+
+  test('SQLite reporting the savepoint missing skips a redundant rollback', async ({ assert }) => {
+    const { client, parent } = await prepareOperations()
+    const rollbacks: string[] = []
+
+    const [outcome] = await client.transaction(async (trx) => {
+      const rawQuery = trx.rawQuery.bind(trx)
+      trx.rawQuery = new Proxy(rawQuery, {
+        apply(target, receiver, args) {
+          const sql = String(args[0])
+          if (sql.startsWith('ROLLBACK TO SAVEPOINT ')) rollbacks.push(sql)
+          if (!sql.startsWith('RELEASE SAVEPOINT ') || rollbacks.length > 0) {
+            return Reflect.apply(target, receiver, args)
+          }
+          // Remove the operation's work and its savepoint before SQLite handles the release.
+          return (async () => {
+            await rawQuery(sql.replace('RELEASE', 'ROLLBACK TO'))
+            await rawQuery(sql)
+            return rawQuery(sql)
+          })()
+        },
+      })
+      try {
+        return await Promise.allSettled([
+          requestDeduplicator.executeIn(trx, parent.operation, clarkInput(1)),
+        ])
+      } finally {
+        trx.rawQuery = rawQuery
+      }
+    })
+
+    assert.equal(readOutcomeCode(outcome), 'SQLITE_ERROR')
+    if (outcome.status === 'rejected') assert.match(outcome.reason.message, /no such savepoint/)
+    assert.lengthOf(rollbacks, 0)
+    assert.deepEqual(await listReceiptStates(client), [])
+    assert.equal(await countRows(client, 'notes'), 0)
+  })
 })

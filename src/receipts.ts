@@ -275,6 +275,16 @@ function attachCause(error: unknown, cause: unknown) {
   }
 }
 
+/** Knex prefixes this SQLite error with the exact RELEASE statement it attempted. */
+function isMissingSavepoint(error: unknown, savepoint: string) {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    error.code === 'SQLITE_ERROR' &&
+    error.message === `RELEASE SAVEPOINT ${savepoint} - no such savepoint: ${savepoint}`
+  )
+}
+
 /** A claimed operation inside its savepoint, with the context shared by its callbacks. */
 interface ReservationInput<Payload, Authorization, Result> extends ClaimedRunInput<
   Payload,
@@ -338,7 +348,7 @@ class RequestDeduplicator {
   }
 
   /**
-   * Rolls back a savepoint whose release has not started. If SQLite already ended the transaction
+   * Rolls back a savepoint that may still be open. If SQLite already ended the transaction
    * and the savepoint is gone, preserve the original error code that retriers inspect and attach
    * the cleanup error as its cause. The watcher sees the failed cleanup statement and refuses later
    * operations on the lost transaction.
@@ -442,8 +452,17 @@ class RequestDeduplicator {
       // Nested operations settle first: the rollback below then takes everything they wrote.
       const [firstChildError] = await abortChildren(this.#frames, frame)
       if (firstChildError !== undefined) attachCause(error, firstChildError)
-      // Once release has started, SQLite may already have removed the savepoint.
-      if (unwind === 'unwinding_open') await this.#rollBack(frame, savepoint, error)
+      // Unless SQLite confirms absence, a rejected RELEASE can leave the savepoint open.
+      if (
+        unwind === 'unwinding_open' ||
+        (unwind === 'unwinding_release_failed' &&
+          !trx.isCompleted &&
+          connection.inTransaction !== false &&
+          !this.#connections.isLost(connection) &&
+          !isMissingSavepoint(error, savepoint))
+      ) {
+        await this.#rollBack(frame, savepoint, error)
+      }
       throw error
     }
   }

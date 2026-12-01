@@ -1,8 +1,11 @@
-import { RuntimeException } from '@adonisjs/core/exceptions'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { DriverConnection } from './connection_watcher.ts'
-import { E_CONCURRENT_OPERATION, E_UNAWAITED_NESTED_OPERATION } from './errors.ts'
+import {
+  E_CONCURRENT_OPERATION,
+  E_INVALID_OPERATION_FRAME_TRANSITION,
+  E_UNAWAITED_NESTED_OPERATION,
+} from './errors.ts'
 
 type FrameStep =
   | 'admitting'
@@ -31,7 +34,10 @@ const transitions = {
     releasing: 'unwinding_release_failed',
     savepoint_released: 'unwinding_released',
   },
-  confirmRollback: { unwinding_open: 'unwinding_rolled_back' },
+  confirmRollback: {
+    unwinding_open: 'unwinding_rolled_back',
+    unwinding_release_failed: 'unwinding_rolled_back',
+  },
 } satisfies Record<string, Partial<Record<FrameStep, FrameStep>>>
 
 /** A claimed operation and its place on the transaction's savepoint stack. */
@@ -91,18 +97,18 @@ export class OperationFrameTracker {
     return frame
   }
 
-  /** Advances the savepoint step without reviving an operation an ancestor has aborted. */
+  /**
+   * Advances the savepoint step without reviving an operation an ancestor has aborted.
+   * @throws {InvalidOperationFrameTransitionException} The frame cannot accept this event.
+   */
   advance(frame: Frame, event: keyof typeof transitions) {
     const { phase } = frame
+    if (phase.kind === 'released') throw new E_INVALID_OPERATION_FRAME_TRANSITION()
     const steps: Partial<Record<FrameStep, FrameStep>> = transitions[event]
-    if (phase.kind !== 'released') {
-      const step = steps[phase.step]
-      if (step) {
-        frame.phase = { kind: phase.kind, step }
-        return step
-      }
-    }
-    throw new RuntimeException(`Invalid operation frame transition: ${event}`)
+    const step = steps[phase.step]
+    if (!step) throw new E_INVALID_OPERATION_FRAME_TRANSITION()
+    frame.phase = { kind: phase.kind, step }
+    return step
   }
 
   /** Stops the operation at its next checkpoint and preserves its rollback responsibility. */
