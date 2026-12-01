@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Stage the guard and Kit tests together so they resolve the same AdonisJS peers.
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+fixture="$repo/integrations/account-kit"
+mode=${1:-source}
+case "$mode" in
+  source) ;;
+  built|both)
+    if [[ ! -f "$repo/build/index.js" ]]; then
+      echo 'Run pnpm build before testing the built guard.' >&2
+      exit 1
+    fi
+    ;;
+  *) echo 'Usage: bash bin/account_kit_integration.sh [source|built|both]' >&2; exit 1 ;;
+esac
+
+host=$(mktemp -d)
+trap 'rm -rf -- "$host"' EXIT
+host_fixture="$host/integrations/account-kit"
+mkdir -p -- "$host/bin" "$host/tests" "$host_fixture"
+cp -- "$fixture/"{package.json,pnpm-lock.yaml,pnpm-workspace.yaml} "$host/"
+cp -- "$fixture/tsconfig.json" "$host_fixture/"
+cp -R -- "$fixture/tests" "$host_fixture/"
+cp -- "$repo/bin/test.ts" "$host/bin/"
+cp -- "$repo/tests/"{better_sqlite3.d.ts,note_operation.ts} "$host/tests/"
+cp -- "$repo/"{index.ts,configure.ts,tsconfig.json} "$host/"
+cp -R -- "$repo/"{src,stubs} "$host/"
+if [[ "$mode" != source ]]; then
+  cp -R -- "$repo/build" "$host/"
+fi
+
+cd -- "$host"
+pnpm install --frozen-lockfile
+if [[ ${ACCOUNT_KIT_LATEST_PEERS:-0} == 1 ]]; then
+  pnpm update @adonisjs/assembler @adonisjs/core @adonisjs/lucid
+fi
+pnpm list --depth 0 @adonisjs/assembler @adonisjs/core @adonisjs/lucid @kevinjohn/adonisjs-account-kit
+pnpm exec tsc --noEmit --project "$host_fixture/tsconfig.json"
+
+cd -- "$host_fixture"
+run_suite() {
+  TEST_BUILT_GUARD="$1" node --import=@poppinss/ts-exec --enable-source-maps "$host/bin/test.ts"
+}
+if [[ "$mode" != built ]]; then
+  run_suite 0
+fi
+if [[ "$mode" != source ]]; then
+  run_suite 1
+fi

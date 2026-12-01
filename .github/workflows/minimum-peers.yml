@@ -27,8 +27,6 @@ jobs:
             if (!/^\^\d+\.\d+\.\d+$/.test(range)) throw new Error(`Unexpected range for ${peer}: ${range}`)
             manifest.devDependencies[peer] = range.slice(1)
           }
-          // Account Kit has a higher Lucid floor and is tested by the standard workflow.
-          delete manifest.devDependencies['@kevinjohn/adonisjs-account-kit']
           writeFileSync('package.json', JSON.stringify(manifest, null, 2) + '\n')
           JS
           pnpm install --no-frozen-lockfile

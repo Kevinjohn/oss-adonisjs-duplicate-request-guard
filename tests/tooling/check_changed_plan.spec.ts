@@ -67,6 +67,20 @@ test('a changed spec runs on its own and requires executed tests', ({ assert }) 
   })
 })
 
+test('fixture-only changes identify the opt-in check and leave out standalone tests and build', ({
+  assert,
+}) => {
+  const plan = planChangedChecks(
+    makeChangedPaths('integrations/account-kit/tests/kit.spec.ts', 'bin/account_kit_integration.sh')
+  )
+
+  assert.deepEqual(Object.keys(listRunnableSteps(plan)), ['format', 'lint'])
+  assert.deepInclude(plan, {
+    label: 'Account Kit integration',
+    skip: 'opt in with bash bin/account_kit_integration.sh (CI runs both modes)',
+  })
+})
+
 test('package source and manifests run the suite and the build', ({ assert }) => {
   for (const path of ['src/receipts.ts', 'package.json', 'pnpm-lock.yaml']) {
     const commands = listRunnableSteps(

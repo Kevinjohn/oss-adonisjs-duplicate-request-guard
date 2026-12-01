@@ -34,7 +34,5 @@ jobs:
           mkdir -p tmp/consumer-package
           pnpm pack --pack-destination tmp/consumer-package
           bash bin/release_consumer_smoke.sh tmp/consumer-package/*.tgz
-      - name: Test built guard with Account Kit
-        env:
-          TEST_BUILT_GUARD: '1'
-        run: pnpm quick:test --files tests/kit.spec.ts
+      - name: Test source and built guard with Account Kit
+        run: bash bin/account_kit_integration.sh both
