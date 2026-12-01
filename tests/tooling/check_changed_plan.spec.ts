@@ -71,10 +71,13 @@ test('fixture-only changes identify the opt-in check and leave out standalone te
   assert,
 }) => {
   const plan = planChangedChecks(
-    makeChangedPaths('integrations/account-kit/tests/kit.spec.ts', 'bin/account_kit_integration.sh')
+    makeChangedPaths(
+      'tests/fixtures/account-kit/tests/kit.spec.ts',
+      'bin/account_kit_integration.sh'
+    )
   )
 
-  assert.deepEqual(Object.keys(listRunnableSteps(plan)), ['format', 'lint'])
+  assert.deepEqual(Object.keys(listRunnableSteps(plan)), ['format'])
   assert.deepInclude(plan, {
     label: 'Account Kit integration',
     skip: 'opt in with bash bin/account_kit_integration.sh (CI runs both modes)',

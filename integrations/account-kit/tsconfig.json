@@ -1,5 +1,0 @@
-{
-  "extends": "../../tsconfig.json",
-  "include": ["tests/**/*.ts", "../../bin/test.ts", "../../tests/better_sqlite3.d.ts"],
-  "exclude": ["node_modules"]
-}

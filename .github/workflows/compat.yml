@@ -16,7 +16,6 @@ on:
       - 'src/**'
       - 'stubs/**'
       - 'tests/**'
-      - 'integrations/**'
       - bin/account_kit_integration.sh
       - bin/test.ts
       - .github/workflows/compat.yml

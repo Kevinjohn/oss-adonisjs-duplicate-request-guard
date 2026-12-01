@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from '@japa/runner'
 import BetterSqlite3 from 'better-sqlite3'
-import { makeNoteOperation } from '../../../tests/note_operation.ts'
+import { makeNoteOperation } from '../../../helpers/note_operation.ts'
 import { bootKit, fixturePackage, type KitFixture } from './kit_fixture.ts'
 
 const { requestDeduplicator, RECEIPTS_TABLE } = fixturePackage

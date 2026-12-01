@@ -10,7 +10,7 @@ import { Database } from '@adonisjs/lucid/database'
 import type { QueryClientContract } from '@adonisjs/lucid/types/database'
 import type { BaseSchema } from '@adonisjs/lucid/schema'
 import { RECEIPTS_TABLE, errors } from '../index.ts'
-import { makeNoteOperation } from './note_operation.ts'
+import { makeNoteOperation } from './helpers/note_operation.ts'
 
 const packageRoot = new URL('../', import.meta.url)
 
@@ -91,7 +91,7 @@ export async function prepareSchema(client: QueryClientContract) {
   ])
 }
 
-export { DeniedException, makeNoteOperation } from './note_operation.ts'
+export { DeniedException, makeNoteOperation } from './helpers/note_operation.ts'
 
 export async function addProof(client: QueryClientContract, token: string, userId = 'alice') {
   await client.table('proofs').insert({ token, user_id: userId })

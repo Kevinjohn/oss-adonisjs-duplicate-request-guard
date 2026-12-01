@@ -1,5 +1,5 @@
 import type { QueryClientContract } from '@adonisjs/lucid/types/database'
-import type { Operation, OperationContext } from '../index.ts'
+import type { Operation, OperationContext } from '../../index.ts'
 
 export class DeniedException extends Error {
   constructor(readonly reason: string) {

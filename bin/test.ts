@@ -6,6 +6,7 @@ import { processCLIArgs, configure, run } from '@japa/runner'
 processCLIArgs(process.argv.slice(2))
 configure({
   files: ['tests/**/*.spec.ts'],
+  exclude: ['node_modules/**', '.git/**', 'coverage/**', 'tests/fixtures/**'],
   plugins: [assert(), expectTypeOf(), fileSystem()],
   timeout: 10_000,
   // Japa exits 0 when its filters select nothing; a gate that ran no tests checked nothing.

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-fixture="$repo/integrations/account-kit"
+fixture="$repo/tests/fixtures/account-kit"
 mode=${1:-source}
 case "$mode" in
   source) ;;
@@ -18,13 +18,14 @@ esac
 
 host=$(mktemp -d)
 trap 'rm -rf -- "$host"' EXIT
-host_fixture="$host/integrations/account-kit"
-mkdir -p -- "$host/bin" "$host/tests" "$host_fixture"
+host_fixture="$host/tests/fixtures/account-kit"
+mkdir -p -- "$host/bin" "$host/tests/helpers" "$host_fixture"
 cp -- "$fixture/"{package.json,pnpm-lock.yaml,pnpm-workspace.yaml} "$host/"
 cp -- "$fixture/tsconfig.json" "$host_fixture/"
 cp -R -- "$fixture/tests" "$host_fixture/"
 cp -- "$repo/bin/test.ts" "$host/bin/"
-cp -- "$repo/tests/"{better_sqlite3.d.ts,note_operation.ts} "$host/tests/"
+cp -- "$repo/tests/better_sqlite3.d.ts" "$host/tests/"
+cp -- "$repo/tests/helpers/note_operation.ts" "$host/tests/helpers/"
 cp -- "$repo/"{index.ts,configure.ts,tsconfig.json} "$host/"
 cp -R -- "$repo/"{src,stubs} "$host/"
 if [[ "$mode" != source ]]; then
