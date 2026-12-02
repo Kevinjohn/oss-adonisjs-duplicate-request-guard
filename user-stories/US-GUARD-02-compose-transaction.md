@@ -17,7 +17,7 @@ As a transaction owner, I want a deduplicated operation to share my transaction 
 - Current access runs inside the savepoint before reservation. After fresh work succeeds, the guard validates the result and completes the receipt. A matching completed receipt follows the [replay flow](US-GUARD-03-authorize-replay.md#code-flow) and keeps its stored result even after an allowed redaction.
 - Sibling calls, calls with lost async context and calls from a parent that has already returned fail immediately with `E_CONCURRENT_OPERATION`. A late nested call from a still-innermost closing or aborted frame, or a parent finishing with an open nested operation, fails with `E_UNAWAITED_NESTED_OPERATION`. Parent unwinding marks every open descendant aborted and waits for its children to settle before rollback. It observes each aborted promise, including a grandchild that settles before its own parent unwinds. Awaiting an aborted call still rejects. A dropped failure that settled without an ancestor abort remains unhandled. A child that never settles keeps the parent waiting.
 - Authorisation callbacks and `work` must be database-only and safe to rerun if the transaction owner reruns its callback. Do not wrap either API in an independent retry loop.
-- After a failure inside the savepoint, the guard waits for aborted children and attempts savepoint cleanup. A child failure or a cleanup failure can become the operation error’s `cause`. An aborted nested call can reject with `E_UNAWAITED_NESTED_OPERATION` carrying its underlying failure as `cause`.
+- After a failure while the savepoint is open, the guard waits for aborted children and attempts savepoint cleanup. A rejected release is rolled back when the savepoint may still exist; a successfully released savepoint is not rolled back if the following liveness check fails. A child failure or a cleanup failure can become the operation error’s `cause`. An aborted nested call can reject with `E_UNAWAITED_NESTED_OPERATION` carrying its underlying failure as `cause`.
 - Await each operation before issuing another host query on `trx`. Queries on `trx` after the savepoint opens and before it is released participate in that savepoint. Cleanup can fail, including if SQLite already ended the transaction.
 
 - A savepoint success remains provisional. The host chooses whether to commit the receipt and surrounding writes together or roll them back. After a rejection, the host may continue and commit a still-usable transaction or roll it back. Schema verification inside a caller-owned transaction is never saved to the committed-schema cache. If Account Kit reruns its transaction after a busy error, even a completed reservation in the rolled-back attempt runs fresh. See the [host integration coverage](../tests/fixtures/account-kit/tests/kit.spec.ts). If the underlying transaction ends unexpectedly, follow [US-GUARD-06](US-GUARD-06-recover-transaction.md).
@@ -55,10 +55,12 @@ flowchart TD
     P -->|Access, reservation or execution fails| G
     P --> E{"#assertSettled accepts the frame?"}
     E -->|Yes| F["RELEASE SAVEPOINT"]
-    F -->|Success| J["Release frame; return provisional result to host"]
+    F -->|Success| V2["Confirm release and check liveness"]
+    V2 -->|Live| J["Release frame; return provisional result to host"]
+    V2 -->|Lost after release| G
     F -->|Release fails| G
     E -->|Failure/unwind| G["abortChildren marks open descendants aborted and observes their promises"]
-    G --> Q["Wait for child runs, attach first child error when possible, then attempt savepoint rollback and release"]
+    G --> Q["Wait for child runs and attach first child error when possible; roll back if the savepoint may remain open"]
     Q --> W["Reject with operation error; aborted nested run can wrap it as cause"]
     W --> Z
     C -->|Sibling, lost context or late child| H["Concurrency or unawaited error immediately"]

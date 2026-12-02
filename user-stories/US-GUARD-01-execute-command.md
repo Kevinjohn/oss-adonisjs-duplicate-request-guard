@@ -25,8 +25,8 @@ As an operation caller, I want to reuse the same operation identity on retries s
 - A fresh reservation calls `parseAuthorization(raw)` when present, then `authorizeExecute(context, authorization)` when present, then `work(context, authorization)`. Context contains `actorId`, `scopeId`, the frozen `payload` snapshot and `trx`. The parser receives only `raw`. The package stores a plain JSON result within the depth and byte limits in the same transaction. On success, `execute` returns the original value with `replayed: false` after the managed transaction commits. `execute` opens one transaction and does not retry automatically.
 - A missing or incompatible receipt schema can raise `E_RECEIPT_SCHEMA` during pre-access verification. Reservation also raises it if the insert is skipped and neither ID finds a receipt in the namespace. See [US-GUARD-04](US-GUARD-04-operate-receipts.md) for corrective migration guidance.
 - Within the receipt namespace, reusing a command ID or request key finds an existing receipt. A mismatch in either value, scope, or payload reports a conflict.
-- A matching completed receipt must contain readable JSON within the result byte limit and pass the [replay policy](US-GUARD-03-authorize-replay.md) before returning the original or redacted result with `replayed: true`. Any matching receipt whose state is not completed reports that the operation is in progress, including re-entry from `work` or `authorizeExecute` with the same `trx` and matching values.
-- A failure after the savepoint opens causes the guard to attempt savepoint rollback and Lucid to attempt managed rollback. Savepoint cleanup can fail, including when SQLite already ended the transaction. An ended transaction must be abandoned ([US-GUARD-06](US-GUARD-06-recover-transaction.md)).
+- A matching completed receipt must contain readable JSON within the result byte limit and pass the [replay policy](US-GUARD-03-authorize-replay.md) before returning the original or redacted result with `replayed: true`. A matching pending receipt reports that the operation is in progress, including re-entry from callbacks with the same `trx` and matching values. An unknown stored state raises `E_RECEIPT_CORRUPT` through the `errors` namespace.
+- A failure while the savepoint is open causes the guard to attempt savepoint rollback and Lucid to attempt managed rollback. If release succeeds but the following liveness check fails, the guard does not roll back the released savepoint; the managed owner still attempts rollback. Savepoint cleanup can fail, including when SQLite already ended the transaction. An ended transaction must be abandoned ([US-GUARD-06](US-GUARD-06-recover-transaction.md)).
 - Non-JSON values (including cycles, dates, non-finite numbers, symbols and class instances) are refused; `-0` replays as `0`.
 
 - Preserve the operation identity on retries. Property order does not change the payload hash. Changing the scope or a JSON value while reusing the operation identity conflicts within the same receipt namespace. An invalid identity or payload raises `E_INVALID_COMMAND_VALUE`. An invalid replay policy or limits raise `InvalidArgumentsException`. An invalid work result raises `E_INVALID_COMMAND_RESULT` and triggers rollback attempts. See [identity cases](../tests/identity.spec.ts) and [JSON value cases](../tests/values.spec.ts).
@@ -89,7 +89,7 @@ flowchart TD
     B3 -->|Transaction open fails| X2
     B3 --> C["#executeInTransaction validates transaction and connection and claims frame"]
     C -->|Admission error| T
-    C --> V["#bindAndAssertOpenTransaction binds and checks the live driver"]
+    C --> V["#bindOpenTransaction binds the driver; #assertLive checks the owner"]
     V -->|Binding or liveness error| FR
     V --> S0["ReceiptSchema.lockAndVerify takes writer lock and verifies indexes"]
     S0 -->|E_RECEIPT_SCHEMA| FR
@@ -104,7 +104,7 @@ flowchart TD
     G -->|Lookup SQL or liveness error| Y
     G -->|No matching row| S["E_RECEIPT_SCHEMA"]
     S --> Y
-    G -->|Mismatch or pending| X["conflict or in-progress error"]
+    G -->|Mismatch, pending or invalid state| X["Conflict, in-progress or corrupt-receipt error"]
     G -->|Completed and matching| L["Validate stored result and apply replay policy (US-GUARD-03)"]
     F -->|Yes| H["Call optional parseAuthorization and authorizeExecute, then work"]
     H --> I["Validate and serialise work result; completeReceipt requires one pending row"]
@@ -112,7 +112,9 @@ flowchart TD
     L --> J2["Build replayed=true outcome"]
     J2 --> K["#assertSettled, then RELEASE SAVEPOINT"]
     J --> K
-    K --> M["Release frame; Lucid commits managed transaction"]
+    K --> V2["Confirm release, then check liveness"]
+    V2 -->|Live| M["Release frame; Lucid commits managed transaction"]
+    V2 -->|Lost after release| FR
     M -->|Commit fails| T
     M -->|Commit succeeds| O["Remember verified schema version; return outcome"]
     K -->|Release or settlement error| Y

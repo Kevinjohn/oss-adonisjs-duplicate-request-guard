@@ -1,10 +1,6 @@
 # Reference
 
-Package source baseline `43175a690a75b2a9dab85a2cf736b3bb41a409cd` (0.5.0). Tests and examples are excluded from source reconciliation.
-
-The audit changes to execution, transaction composition, replay and receipt storage (US-GUARD-01 through US-GUARD-04) were checked at `c9890ef6e1f8ab83492427878cef6af0e5a80edf`.
-
-The replay policy and its application in both entry points (US-GUARD-01 through US-GUARD-03) were reconciled with merged source at `d9b5f7741b16acbd6589833eb54a88e6e0c71655`.
+Package source baseline `fd7e57e7b20ed9daeb2e95468302f5febbd4a7b7` (0.7.0). Tests and examples support source reconciliation but do not establish a runtime test result.
 
 ## Actors and boundaries
 
@@ -44,4 +40,4 @@ The optional `ReceiptLimits` on `execute` and `executeIn` sets byte bounds for i
 - **Operator:** installation or maintenance outside ordinary application requests.
 - **Planned:** agreed target without an ordinary implemented journey.
 
-No runtime application journey was exercised for this documentation change. See the [portable template](TEMPLATE.md) for writing and diagram maintenance rules.
+See the [portable template](TEMPLATE.md) for writing and diagram maintenance rules.
