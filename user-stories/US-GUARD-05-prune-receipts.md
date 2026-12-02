@@ -2,7 +2,7 @@
 
 As an application operator, I want to prune completed receipts only after clients can no longer legitimately retry them so that storage is bounded without reopening recent operations.
 
-**Status:** Operator.
+**Status:** Operator
 **Access:** Host scheduler/operator with a supported better-sqlite3 connection and authority to choose retention.
 **Entry:** `requestDeduplicator.pruneReceipts(client, { olderThan })`; no package scheduler or Ace pruning command is provided.
 **Documentation:** [Pruning contract](../README.md#contracts).
@@ -12,7 +12,7 @@ As an application operator, I want to prune completed receipts only after client
 ## Acceptance criteria
 
 - `olderThan` is a required JavaScript `Date` supplied by the host. No retention default exists; choose it based on the maximum client retry horizon.
-- Only completed receipts last updated strictly before the cutoff are deleted. Retention starts at completion. For a UTC year above 9999, all completed receipts qualify. A cutoff before year zero removes none. See the [retention and cutoff boundary tests](../tests/identity.spec.ts#L310-L373). Pending and equal-cutoff rows remain.
+- Only completed receipts last updated strictly before the cutoff are deleted. Retention starts at completion. For a UTC year above 9999, all completed receipts qualify. A cutoff before year zero removes none. See the [retention and cutoff boundary tests](../tests/identity.spec.ts#L310-L373). Pending and equal-cutoff rows remain. A confirmed orphan has a [separate targeted recovery action](US-GUARD-07-recover-pending-receipt.md).
 - The caller supplies a supported connection client. A transaction client is rejected before deletion.
 - Pruning owns the transaction, takes the receipt writer lock, verifies the receipt schema and checks that the transaction is still open before and after deleting. It does not promote schema verification into the committed-schema cache.
 - The method returns the deleted-row count after commit. A later call using a deleted identity executes fresh and can apply the operation again.
@@ -37,9 +37,9 @@ The public pruning API manages the Lucid transaction. The host chooses the cutof
 flowchart TD
     A["pruneReceipts(client, options)"] --> B{"Transaction client?"}
     B -->|Yes| X["Reject before deleting"]
-    B -->|No| C["Validate the supported connection and cutoff"]
+    B -->|No| C["assertSupportedConnection then convert olderThan to UTC ISO text"]
     C -->|Invalid| X
-    C -->|Valid| T["Open and bind a Lucid transaction"]
+    C -->|Valid| T["#withLockedReceipts opens and binds a Lucid transaction"]
     T --> L["Take the receipt writer lock and verify schema"]
     L --> G{"Transaction still open?"}
     G -->|Yes| V{"Cutoff begins with +?"}
@@ -49,8 +49,9 @@ flowchart TD
     D --> E["Delete matching receipts"]
     E --> F["Check the transaction and commit"]
     F -->|Success| N["Return the deleted-row count"]
-    T -->|Error| R["Reject and roll back if still open"]
-    L -->|Error| R
+    T -->|Opening transaction fails| X2["Propagate transaction startup error"]
+    T -->|Binding fails| R
+    L -->|Error| R["Reject after Lucid attempts rollback"]
     G -->|No| R
     E -->|Error| R
     F -->|Error| R

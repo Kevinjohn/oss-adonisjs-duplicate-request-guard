@@ -2,8 +2,8 @@
 
 As a transaction owner, I want a deduplicated operation to share my transaction so that its receipt and writes commit or roll back with the surrounding account operation.
 
-**Status:** Current with an active transaction client; callers must await sequential operations or use supported nesting.
-**Access:** Host owns transaction (for example Account Kit `withCurrent`); only better-sqlite3, pool max 1, one Lucid connection per SQLite file. The operation must declare one replay policy and pass current access.
+**Status:** Current
+**Access:** The host owns an active transaction on a [supported SQLite connection](US-GUARD-04-operate-receipts.md). Account Kit’s `withCurrent` is one possible owner. Await calls on the shared transaction or use supported nesting. The operation must declare one replay policy and pass current access.
 **Entry:** Call `requestDeduplicator.executeIn(trx, operation, input)` inside the transaction callback.
 **Documentation:** [README transaction contracts](../README.md#contracts)
 **Source:** [`executeIn`](../src/receipts.ts)
@@ -53,10 +53,12 @@ flowchart TD
     D -->|SAVEPOINT creation fails| Z
     D --> P["Check liveness, call authorizeAccess, then #reserveAndRun (US-GUARD-01/03)"]
     P -->|Access, reservation or execution fails| G
-    P --> E{"#assertSettled accepts the frame?"}
+    P -->|Outcome prepared| E{"#assertSettled accepts the frame?"}
     E -->|Yes| F["RELEASE SAVEPOINT"]
     F -->|Success| V2["Confirm release and check liveness"]
-    V2 -->|Live| J["Release frame; return provisional result to host"]
+    V2 -->|Live| K["#executeInTransaction checks liveness again before retiring the frame"]
+    K -->|Live| J["Release frame and return provisional result to host"]
+    K -->|Lost| Z
     V2 -->|Lost after release| G
     F -->|Release fails| G
     E -->|Failure/unwind| G["abortChildren marks open descendants aborted and observes their promises"]
