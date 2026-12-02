@@ -6,7 +6,7 @@ As the host transaction owner, I want to recognise when SQLite has ended my tran
 **Access:** Host application using a supported Lucid connection.
 **Entry:** A failed deduplicated call, or a subsequent `requestDeduplicator.executeIn(trx, operation, input)` on the affected client.
 **Documentation:** [Transaction contracts](../README.md#contracts)
-**Source:** [Connection watcher](../src/connection_watcher.ts), [transaction admission](../src/receipts.ts#L324)
+**Source:** [Connection watcher](../src/connection_watcher.ts), [transaction admission](../src/receipts.ts#L337)
 **Coverage:** [Transaction loss and recovery](../tests/lost_transaction.spec.ts)
 
 ## Acceptance criteria
@@ -35,13 +35,13 @@ Scope: transaction loss detection and recovery; the host owns retry and outer ro
 
 ```mermaid
 flowchart TD
-    W["ConnectionWatcher.watch registers Knex query and pool listeners"] --> Q{"Observed query started inside transaction and ended it?"}
-    Q -->|Yes| L["Mark driver in lostConnections"]
+    W["ConnectionWatcher.watch registers Knex query and pool listeners"] --> Q{"Observed unexpected transaction end or failed owner completion?"}
+    Q -->|Yes| L["Mark driver state lost"]
     Q -->|No| N["No new loss mark"]
-    L --> R["Next pool acquireSuccess clears mark for new owner"]
+    L --> R["Next pool acquireSuccess records a new lease; an already-open driver remains lost"]
     A["#executeInTransaction validates owner and connection; OperationFrameTracker.claim"] --> P["Validate the replay policy and limits, and snapshot identity and payload"]
     P -->|Invalid input| E2
-    P -->|Valid input| C["#runClaimed: #bindAndAssertOpenTransaction"]
+    P -->|Valid input| C["#runClaimed: #bindOpenTransaction and #assertLive"]
     C --> K{"Lucid client already completed?"}
     K -->|Yes| E["E_TRANSACTION_LOST; release frame"]
     K -->|No| D{"Driver reports open transaction and is not marked lost?"}
@@ -50,10 +50,12 @@ flowchart TD
     D -->|Yes| F["ReceiptSchema.lockAndVerify takes the writer lock and verifies the required receipt indexes before savepoint and work"]
     F --> G{"Liveness check or statement failure?"}
     G -->|Before savepoint opens| E2["Propagate error; release frame"]
-    G -->|After savepoint opens| H["Unwind children; attempt savepoint cleanup; release frame and reject"]
+    G -->|After savepoint opens| H["Unwind children; clean up if savepoint may remain open; release frame and reject"]
     G -->|None| I["Release savepoint"]
     I -->|Fails| H
-    I -->|Succeeds| J["Release frame; return provisional outcome"]
+    I -->|Succeeds| V["Confirm release and check liveness"]
+    V -->|Live| J["Release frame; return provisional outcome"]
+    V -->|Lost| H
 ```
 
-**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L55), [#bindAndAssertOpenTransaction](../src/receipts.ts#L324), [#runClaimed](../src/receipts.ts#L390), [E_TRANSACTION_LOST](../src/errors.ts#L142).
+**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L55), [#bindOpenTransaction and #assertLive](../src/receipts.ts#L337), [#runClaimed](../src/receipts.ts#L434), [E_TRANSACTION_LOST](../src/errors.ts#L142).

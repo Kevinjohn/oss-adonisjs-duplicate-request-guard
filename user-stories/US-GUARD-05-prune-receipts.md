@@ -6,7 +6,7 @@ As an application operator, I want to prune completed receipts only after client
 **Access:** Host scheduler/operator with a supported better-sqlite3 connection and authority to choose retention.
 **Entry:** `requestDeduplicator.pruneReceipts(client, { olderThan })`; no package scheduler or Ace pruning command is provided.
 **Documentation:** [Pruning contract](../README.md#contracts).
-**Source:** [pruneReceipts](../src/receipts.ts#L727).
+**Source:** [pruneReceipts](../src/receipts.ts#L729).
 **Coverage:** [Prune tests](../tests/prune.spec.ts).
 
 ## Acceptance criteria
@@ -14,7 +14,7 @@ As an application operator, I want to prune completed receipts only after client
 - `olderThan` is a required JavaScript `Date` supplied by the host. No retention default exists; choose it based on the maximum client retry horizon.
 - Only completed receipts last updated strictly before the cutoff are deleted. Retention starts at completion. For a UTC year above 9999, all completed receipts qualify. A cutoff before year zero removes none. See the [retention and cutoff boundary tests](../tests/identity.spec.ts#L310-L373). Pending and equal-cutoff rows remain.
 - The caller supplies a supported connection client. A transaction client is rejected before deletion.
-- Pruning owns the transaction, takes the receipt writer lock, verifies the receipt schema and checks that the transaction is still open before deleting.
+- Pruning owns the transaction, takes the receipt writer lock, verifies the receipt schema and checks that the transaction is still open before and after deleting. It does not promote schema verification into the committed-schema cache.
 - The method returns the deleted-row count after commit. A later call using a deleted identity executes fresh and can apply the operation again.
 - Invalid dates, incompatible schemas, lost transactions and database errors reject the call. The host owns the schedule and retention cutoff.
 
@@ -56,4 +56,4 @@ flowchart TD
     F -->|Error| R
 ```
 
-**Code references:** [pruneReceipts](../src/receipts.ts#L727), [PruneOptions](../src/types.ts#L145), [pruning tests](../tests/prune.spec.ts).
+**Code references:** [pruneReceipts](../src/receipts.ts#L729), [PruneOptions](../src/types.ts#L145), [pruning tests](../tests/prune.spec.ts).

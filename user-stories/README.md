@@ -1,10 +1,6 @@
 # User story catalogue
 
-Source baseline: `43175a690a75b2a9dab85a2cf736b3bb41a409cd` (main; package version 0.5.0). Scope: the current public exports and operation contract, fresh execution and replay, transaction composition, concurrency/nesting failure behaviour, SQLite connection constraints, and pruning. Story status describes availability, not a test result. Tests and examples are outside this source review. Their links identify supporting coverage locations.
-
-The audit changes in US-GUARD-01 through US-GUARD-04 were reviewed at `c9890ef6e1f8ab83492427878cef6af0e5a80edf`.
-
-Replay policy, fresh execution and transaction composition in US-GUARD-01 through US-GUARD-03 were reconciled with merged source at `d9b5f7741b16acbd6589833eb54a88e6e0c71655` and are available in [v0.7.0](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/tree/v0.7.0).
+Source baseline: `fd7e57e7b20ed9daeb2e95468302f5febbd4a7b7` (main; package version 0.7.0). Scope: the package's public operations, installation and recovery. Story status describes availability, not a test result. Tests and examples support source reconciliation; links to them do not claim a test run.
 
 ## Index
 
