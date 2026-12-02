@@ -1,15 +1,49 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { DriverConnection } from './connection_watcher.ts'
-import { E_CONCURRENT_OPERATION, E_UNAWAITED_NESTED_OPERATION } from './errors.ts'
+import {
+  E_CONCURRENT_OPERATION,
+  E_INVALID_OPERATION_FRAME_TRANSITION,
+  E_UNAWAITED_NESTED_OPERATION,
+} from './errors.ts'
 
-/** An open operation on a transaction. Its savepoint is on top of the trx's savepoint stack. */
+type FrameStep =
+  | 'admitting'
+  | 'binding'
+  | 'savepoint_open'
+  | 'closing'
+  | 'releasing'
+  | 'savepoint_released'
+  | 'unwinding_open'
+  | 'unwinding_release_failed'
+  | 'unwinding_released'
+  | 'unwinding_rolled_back'
+
+/** An abort preserves the savepoint step: a pending SQLite statement can still finish. */
+type FramePhase = { kind: 'running' | 'aborted'; step: FrameStep } | { kind: 'released' }
+
+const transitions = {
+  bind: { admitting: 'binding' },
+  openSavepoint: { binding: 'savepoint_open' },
+  close: { savepoint_open: 'closing' },
+  releaseSavepoint: { closing: 'releasing' },
+  confirmRelease: { releasing: 'savepoint_released' },
+  unwind: {
+    savepoint_open: 'unwinding_open',
+    closing: 'unwinding_open',
+    releasing: 'unwinding_release_failed',
+    savepoint_released: 'unwinding_released',
+  },
+  confirmRollback: {
+    unwinding_open: 'unwinding_rolled_back',
+    unwinding_release_failed: 'unwinding_rolled_back',
+  },
+} satisfies Record<string, Partial<Record<FrameStep, FrameStep>>>
+
+/** A claimed operation and its place on the transaction's savepoint stack. */
 export interface Frame {
   trx: TransactionClientContract
-  /** Set when the enclosing operation started unwinding while this one was still open. */
-  aborted: boolean
-  /** Set once the operation completes, replays or unwinds: from then on it accepts no new child. */
-  closing: boolean
+  phase: FramePhase
   /** Only active nested operations, so a parent can wait for them before rolling back. */
   children: Set<Frame>
   parent?: Frame
@@ -44,13 +78,16 @@ export class OperationFrameTracker {
     if (innermost !== (caller?.trx === trx ? caller : undefined)) {
       throw new E_CONCURRENT_OPERATION()
     }
-    // A child that arrives after its parent stopped waiting for children would outlive it; one from an
-    // aborted operation would run work that is about to be rolled back.
-    if (innermost?.closing || innermost?.aborted) throw new E_UNAWAITED_NESTED_OPERATION()
+    // A child can start only while its parent's callbacks can use the open savepoint.
+    if (
+      innermost &&
+      (innermost.phase.kind !== 'running' || innermost.phase.step !== 'savepoint_open')
+    ) {
+      throw new E_UNAWAITED_NESTED_OPERATION()
+    }
     const frame: Frame = {
       trx,
-      aborted: false,
-      closing: false,
+      phase: { kind: 'running', step: 'admitting' },
       children: new Set(),
       parent: innermost,
     }
@@ -58,6 +95,25 @@ export class OperationFrameTracker {
     stack.push(frame)
     this.#openFramesByTransaction.set(trx, stack)
     return frame
+  }
+
+  /**
+   * Advances the savepoint step without reviving an operation an ancestor has aborted.
+   * @throws {InvalidOperationFrameTransitionException} The frame cannot accept this event.
+   */
+  advance(frame: Frame, event: keyof typeof transitions) {
+    const { phase } = frame
+    if (phase.kind === 'released') throw new E_INVALID_OPERATION_FRAME_TRANSITION()
+    const steps: Partial<Record<FrameStep, FrameStep>> = transitions[event]
+    const step = steps[phase.step]
+    if (!step) throw new E_INVALID_OPERATION_FRAME_TRANSITION()
+    frame.phase = { kind: phase.kind, step }
+    return step
+  }
+
+  /** Stops the operation at its next checkpoint and preserves its rollback responsibility. */
+  abort(frame: Frame) {
+    if (frame.phase.kind === 'running') frame.phase = { ...frame.phase, kind: 'aborted' }
   }
 
   /** Takes the frame off the stack once its run has settled. */
@@ -68,6 +124,7 @@ export class OperationFrameTracker {
     if (index !== -1) stack.splice(index, 1)
     frame.parent?.children.delete(frame)
     frame.parent = undefined
+    frame.phase = { kind: 'released' }
   }
 
   run<T>(frame: Frame, callback: () => Promise<T>) {

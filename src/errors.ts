@@ -68,6 +68,17 @@ export class ConcurrentOperationException extends Exception {
   }
 }
 
+/** An internal operation frame received an event outside its savepoint lifecycle. */
+export class InvalidOperationFrameTransitionException extends Exception {
+  static code = 'E_INVALID_OPERATION_FRAME_TRANSITION'
+  static status = 500
+  static message = 'Invalid operation frame transition'
+
+  constructor() {
+    super()
+  }
+}
+
 /**
  * An operation reached completion while a nested operation it started was still open, or an
  * enclosing operation rolled back over this one. Nothing from either operation is kept.
@@ -136,6 +147,8 @@ export const E_RECEIPT_NOT_PENDING = ReceiptNotPendingException
 export const E_RECEIPT_SCHEMA = ReceiptSchemaException
 /** Alias for the concurrent operations on one transaction exception. */
 export const E_CONCURRENT_OPERATION = ConcurrentOperationException
+/** Alias for the exception raised when an internal operation frame cannot advance. */
+export const E_INVALID_OPERATION_FRAME_TRANSITION = InvalidOperationFrameTransitionException
 /** Alias for the unawaited nested operation exception. */
 export const E_UNAWAITED_NESTED_OPERATION = UnawaitedNestedOperationException
 /** Alias for the lost transaction exception. */

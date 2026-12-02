@@ -158,14 +158,14 @@ function listOpenChildFrames(frame: Frame) {
 }
 
 /** Marks the operation and every open operation nested under it aborted. */
-function markFrameAborted(frame: Frame) {
-  frame.aborted = true
+function markFrameAborted(frames: OperationFrameTracker, frame: Frame) {
+  frames.abort(frame)
   // The failure of the operation that aborts this one reports it, so a caller that dropped its
   // promise does not also get an unhandled rejection. This holds at every depth: an aborted
   // operation can settle before its own parent unwinds. An operation nothing aborts keeps its
   // rejection unhandled.
   void frame.returned?.catch(() => {})
-  for (const child of listOpenChildFrames(frame)) markFrameAborted(child)
+  for (const child of listOpenChildFrames(frame)) markFrameAborted(frames, child)
 }
 
 /**
@@ -175,10 +175,10 @@ function markFrameAborted(frame: Frame) {
  * before or after the abort, is inside it and the rollback removes it. Returns the aborted direct
  * children's errors.
  */
-async function abortChildren(frame: Frame) {
+async function abortChildren(frames: OperationFrameTracker, frame: Frame) {
   const openChildFrames = listOpenChildFrames(frame)
   for (const child of openChildFrames) {
-    markFrameAborted(child)
+    markFrameAborted(frames, child)
   }
   internalHooks.emitUnwind()
   const childRunResults = await Promise.allSettled(openChildFrames.map((child) => child.run))
@@ -263,22 +263,6 @@ interface ClaimedRunInput<Payload, Authorization, Result> {
 }
 
 /**
- * Rolls the savepoint back. When SQLite already rolled back the whole transaction (INSERT OR
- * ROLLBACK, a busy abort), the savepoint is gone; the original error must still surface, because
- * retriers such as Account Kit test its code. The cleanup error becomes its `cause` if it has none.
- * The failed cleanup statement is itself what the connection's watcher sees, so later operations on
- * the connection are refused.
- */
-async function rollBack(trx: TransactionClientContract, savepoint: string, error: unknown) {
-  try {
-    await trx.rawQuery(`ROLLBACK TO SAVEPOINT ${savepoint}`)
-    await trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
-  } catch (cleanup) {
-    attachCause(error, cleanup)
-  }
-}
-
-/**
  * Gives an error without a `cause` the given one. A frozen error, a read-only `cause` or a `cause`
  * accessor that throws keeps the host's error as it is: reading and writing both stay inside the
  * try, because the rollback that follows must never be skipped over an annotation.
@@ -288,6 +272,21 @@ function attachCause(error: unknown, cause: unknown) {
     if (error instanceof Error && error.cause === undefined) error.cause = cause
   } catch {
     // Not readable or not writable: the error surfaces unannotated.
+  }
+}
+
+/** Knex prefixes this SQLite error with the exact RELEASE statement it attempted. */
+function isMissingSavepoint(error: unknown, savepoint: string) {
+  try {
+    return (
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'SQLITE_ERROR' &&
+      error.message === `RELEASE SAVEPOINT ${savepoint} - no such savepoint: ${savepoint}`
+    )
+  } catch {
+    // Unreadable error properties leave the savepoint status unknown.
+    return false
   }
 }
 
@@ -341,7 +340,7 @@ class RequestDeduplicator {
     if (frame.connection && this.#connections.isLost(frame.connection)) {
       throw new E_TRANSACTION_LOST()
     }
-    if (frame.aborted) throw new E_UNAWAITED_NESTED_OPERATION()
+    if (frame.phase.kind === 'aborted') throw new E_UNAWAITED_NESTED_OPERATION()
   }
 
   /**
@@ -351,6 +350,22 @@ class RequestDeduplicator {
   #assertSettled(frame: Frame) {
     this.#assertLive(frame)
     if (!this.#frames.isInnermost(frame)) throw new E_UNAWAITED_NESTED_OPERATION()
+  }
+
+  /**
+   * Rolls back a savepoint that may still be open. If SQLite already ended the transaction
+   * and the savepoint is gone, preserve the original error code that retriers inspect and attach
+   * the cleanup error as its cause. The watcher sees the failed cleanup statement and refuses later
+   * operations on the lost transaction.
+   */
+  async #rollBack(frame: Frame, savepoint: string, error: unknown) {
+    try {
+      await frame.trx.rawQuery(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+      this.#frames.advance(frame, 'confirmRollback')
+      await frame.trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
+    } catch (cleanup) {
+      attachCause(error, cleanup)
+    }
   }
 
   async #executeInTransaction<Payload, Authorization, Result>({
@@ -370,20 +385,33 @@ class RequestDeduplicator {
       const admitted = admitInput()
       // The one outcome both observers see: this call's caller and an unwinding parent, which attaches
       // it as its error's cause.
-      frame.run = this.#frames
-        .run(frame, () =>
-          this.#runClaimed({ trx, frame, operation, input: admitted, onSchemaVerified })
-        )
-        .catch((error: unknown) => {
-          // An enclosing operation rolled back over this one: report that, not the knock-on failure.
-          if (frame.aborted && !(error instanceof E_UNAWAITED_NESTED_OPERATION)) {
+      const run = this.#frames.run(frame, async () => {
+        try {
+          const outcome = await this.#runClaimed({
+            trx,
+            frame,
+            operation,
+            input: admitted,
+            onSchemaVerified,
+          })
+          this.#assertLive(frame)
+          return outcome
+        } catch (error) {
+          // An enclosing operation may abort this one before it publishes its outcome.
+          if (frame.phase.kind === 'aborted' && !(error instanceof E_UNAWAITED_NESTED_OPERATION)) {
             throw new E_UNAWAITED_NESTED_OPERATION({ cause: error })
           }
           throw error
-        })
-      return (await frame.run) as Outcome<Result>
-    } finally {
+        } finally {
+          // Retire the frame in the same turn that publishes its success or failure.
+          this.#frames.release(frame)
+        }
+      })
+      frame.run = run
+      return run
+    } catch (error) {
       this.#frames.release(frame)
+      throw error
     }
   }
 
@@ -395,6 +423,7 @@ class RequestDeduplicator {
     onSchemaVerified,
   }: ClaimedRunInput<Payload, Authorization, Result>): Promise<Outcome<Result>> {
     this.#assertLive(frame)
+    this.#frames.advance(frame, 'bind')
     const connection = await this.#bindAndAssertOpenTransaction(frame)
     // A deferred transaction that reads before taking the writer lock can fail with SQLITE_BUSY_SNAPSHOT.
     const schemaVersion = await this.#schema.lockAndVerify(trx, connection)
@@ -411,20 +440,34 @@ class RequestDeduplicator {
     const savepoint = `drg_${randomUUID().replaceAll('-', '')}`
     this.#assertLive(frame)
     await trx.rawQuery(`SAVEPOINT ${savepoint}`)
+    this.#frames.advance(frame, 'openSavepoint')
     try {
       this.#assertLive(frame)
       await operation.authorizeAccess(context)
       const outcome = await this.#reserveAndRun({ trx, frame, operation, input, context })
       this.#assertSettled(frame)
+      this.#frames.advance(frame, 'releaseSavepoint')
       await trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
+      this.#frames.advance(frame, 'confirmRelease')
+      this.#assertLive(frame)
       return outcome
     } catch (error) {
       // Before any await: from here on a new child would not be waited for, so claim() refuses it.
-      frame.closing = true
+      const unwind = this.#frames.advance(frame, 'unwind')
       // Nested operations settle first: the rollback below then takes everything they wrote.
-      const [firstChildError] = await abortChildren(frame)
+      const [firstChildError] = await abortChildren(this.#frames, frame)
       if (firstChildError !== undefined) attachCause(error, firstChildError)
-      await rollBack(trx, savepoint, error)
+      // Unless SQLite confirms absence, a rejected RELEASE can leave the savepoint open.
+      if (
+        unwind === 'unwinding_open' ||
+        (unwind === 'unwinding_release_failed' &&
+          !trx.isCompleted &&
+          connection.inTransaction !== false &&
+          !this.#connections.isLost(connection) &&
+          !isMissingSavepoint(error, savepoint))
+      ) {
+        await this.#rollBack(frame, savepoint, error)
+      }
       throw error
     }
   }
@@ -501,8 +544,8 @@ class RequestDeduplicator {
         JSON.parse(row.result) as Result,
         input.requestIdentity
       )
+      this.#assertLive(frame)
       if (redaction !== undefined) {
-        this.#assertLive(frame)
         if (typeof redaction !== 'object' || redaction === null || redaction.action !== 'redact') {
           throw new InvalidArgumentsException(
             'authorizeReplay must return a redaction or undefined'
@@ -512,7 +555,7 @@ class RequestDeduplicator {
           serializeCanonicalJson(redaction.result, maxResultBytes, refuseResult)
         ) as Result
       }
-      frame.closing = true
+      this.#frames.advance(frame, 'close')
       internalHooks.emitClosing()
       return { replayed: true, result }
     }
@@ -527,7 +570,7 @@ class RequestDeduplicator {
     this.#assertLive(frame)
     const result = await operation.work(context, authorization)
     this.#assertLive(frame)
-    frame.closing = true
+    this.#frames.advance(frame, 'close')
     internalHooks.emitClosing()
     await completeReceipt(trx, {
       namespace,
