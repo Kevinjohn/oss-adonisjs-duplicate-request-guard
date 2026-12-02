@@ -1,6 +1,6 @@
 # User story catalogue
 
-Source baseline: `fd7e57e7b20ed9daeb2e95468302f5febbd4a7b7` (main; package version 0.7.0). Scope: the package's public operations, installation and recovery. Story status describes availability, not a test result. Tests and examples support source reconciliation; links to them do not claim a test run.
+Source baseline: `v0.9.0`. Scope: the package's public operations, installation and recovery. Story status describes availability, not a test result. Tests and examples support source reconciliation; links to them do not claim a test run.
 
 ## Index
 
