@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-02
+
+- Refresh the user-story catalogue against the current implementation.
+
 ## 0.7.0 - 2026-12-01
 
 ### Breaking changes
