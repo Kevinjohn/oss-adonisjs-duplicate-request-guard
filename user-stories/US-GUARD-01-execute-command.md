@@ -35,96 +35,60 @@ As an operation caller, I want to reuse the same operation identity on retries s
 
 ```mermaid
 flowchart TD
-    A["Caller submits an operation identity (command ID and request key) and payload"] --> B["Host authenticates the actor and establishes scope"]
-    B --> C0{"Base client and connection supported?"}
-    C0 -->|No| A0["Report connection or client refusal"]
-    C0 -->|Yes| V{"Replay policy, limits, identity and payload valid?"}
-    V -->|No| X["Refuse invalid input"]
-    V -->|Yes| T{"Managed transaction starts and admits the operation?"}
-    T -->|No| T1["Report transaction start or admission failure"]
-    T -->|Yes| S{"Writer lock, receipt schema and savepoint ready?"}
-    S -->|Schema refusal| F2["Report schema error to the operator"]
-    S -->|Binding, lock, other SQL or savepoint error| T2["Report transaction setup failure"]
-    S -->|Yes| C["Check current access if the operation is still live"]
-    C --> C2{"Access allowed?"}
-    C2 -->|No or liveness failure| I
-    C2 -->|Yes| D{"Reservation outcome?"}
-    D -->|Completed and matching| R{"Stored result is readable, fits limits and replay is authorised?"}
-    R -->|No| I
-    R -->|Yes| E["Prepare original or redacted replay result"]
-    E --> J
-    D -->|Conflict or pending| F["Reject with conflict or in-progress error"]
-    F --> I
-    D -->|SQL or liveness failure| U["Reject with reservation failure"]
-    U --> I
-    D -->|Insert skipped without a scoped receipt| F3["Reject with receipt schema error"]
-    F3 --> I
-    D -->|Fresh| P["Parse authorisation and check execute permission, if configured"]
-    P -->|Denied or invalid| I
-    P -->|Allowed| G["Run operation"]
-    G --> H{"Work returns a result?"}
-    H -->|No| I["Attempt savepoint cleanup and managed rollback"]
-    H -->|Yes| Q{"Result is valid JSON within limits?"}
-    Q -->|No| I
-    Q -->|Yes| W{"Receipt completion succeeds?"}
-    W -->|No| I
-    W -->|Yes| J{"Operation settled and savepoint released?"}
-    J -->|No| I
-    J -->|Yes| M{"Managed commit succeeds?"}
-    M -->|Yes| K["Return fresh or replayed outcome"]
-    M -->|No| L["Lucid attempts rollback and the call rejects"]
+    A["Caller supplies identity and payload; host establishes actor and scope"] --> B{"Client and input accepted?"}
+    B -->|No| X["Report refusal"]
+    B -->|Yes| C["Start managed transaction; prepare receipt storage and savepoint"]
+    C -->|Setup fails| X
+    C -->|Ready| D{"Current access allowed and transaction live?"}
+    D -->|No| E["Reject; attempt savepoint cleanup and managed rollback"]
+    D -->|Yes| F{"Receipt reservation"}
+    F -->|Fresh| G["Parse authorisation, check execute permission, and run work"]
+    G -->|Denied, failed, or invalid result| E
+    G -->|Valid result| H["Complete receipt; prepare fresh outcome"]
+    H -->|Completion fails| E
+    F -->|Completed match| I["Check stored result and replay policy"]
+    I -->|Denied or invalid| E
+    I -->|Allowed| J["Prepare original or redacted replay outcome"]
+    F -->|Conflict / pending / corrupt / error| E
+    H --> K{"Settlement and savepoint release succeed?"}
+    J --> K
+    K -->|No| E
+    K -->|Yes| L{"Still live and managed commit succeeds?"}
+    L -->|No| M["Reject; managed rollback attempted; released savepoint is not rolled back"]
+    L -->|Yes| N["Return committed fresh or replay outcome"]
 ```
 
 ## Code flow
 
-Scope: package operation path; caller authentication, HTTP response shaping, and response presentation remain host-owned; operation callbacks must be database-only.
+Scope: managed package operation path; caller authentication and response presentation remain host-owned, and callbacks must be database-only. The [host transaction path](US-GUARD-02-compose-transaction.md#code-flow) instead returns a provisional outcome before the host commits or rolls back. The [replay flow](US-GUARD-03-authorize-replay.md#code-flow) traces its policy and result branches.
 
 ```mermaid
 flowchart TD
-    A["execute(client, operation, input, limits?)"] --> B["Reject transaction client; assertSupportedConnection"]
-    B -->|Refused| X2["Propagate error"]
-    B --> B2["snapshotInput validates replay policy and limits, then hashes scope and the frozen JSON payload"]
-    B2 -->|Invalid input| X2
-    B2 --> B3["client.transaction opens the managed transaction"]
-    B3 -->|Transaction open fails| X2
-    B3 --> C["#executeInTransaction validates transaction and connection and claims frame"]
-    C -->|Admission error| T
-    C --> V["#bindOpenTransaction binds the driver; #assertLive checks the owner"]
-    V -->|Binding or liveness error| FR
-    V --> S0["ReceiptSchema.lockAndVerify takes writer lock and verifies indexes"]
-    S0 -->|E_RECEIPT_SCHEMA| FR
-    S0 -->|Other writer lock or SQL failure| FR
-    S0 --> D["Check liveness and open SAVEPOINT"]
-    D -->|Liveness or savepoint error| FR
-    D --> D2["Check liveness, then call authorizeAccess"]
-    D2 --> E["unique reservation arbitration"]
-    E --> F{"INSERT reserved a row?"}
-    E -->|Reservation SQL or liveness error| Y
-    F -->|No| G["Find receipt in the namespace by command ID or request key, then compare operation identity and hash"]
-    G -->|Lookup SQL or liveness error| Y
-    G -->|No matching row| S["E_RECEIPT_SCHEMA"]
-    S --> Y
-    G -->|Mismatch, pending or invalid state| X["Conflict, in-progress or corrupt-receipt error"]
-    G -->|Completed and matching| L["Validate stored result and apply replay policy (US-GUARD-03)"]
-    F -->|Yes| H["Call optional parseAuthorization and authorizeExecute, then work"]
-    H --> I["Validate and serialise work result; completeReceipt requires one pending row"]
-    I --> J["Build replayed=false outcome"]
-    L --> J2["Build replayed=true outcome"]
-    J2 --> K["#assertSettled, then RELEASE SAVEPOINT"]
+    A["execute(client, operation, input, limits?)"] --> B["assertSupportedConnection and snapshotInput"]
+    B -->|Invalid client or input| X["Reject before transaction"]
+    B -->|Accepted| C["client.transaction calls #executeInTransaction"]
+    C -->|Start fails| X
+    C -->|Started| D["Claim frame; #runClaimed binds, verifies schema and opens savepoint"]
+    D -->|Admission or setup failure| R["Release claimed frame if any; managed rollback attempted"]
+    D -->|Ready| E["#assertLive and authorizeAccess"]
+    E -->|Failure| Y["Abort and await children; clean up if savepoint may remain open; release frame"]
+    E -->|Allowed| F{"#reserveAndRun reservation"}
+    F -->|Fresh| G["Optional parseAuthorization and authorizeExecute; work and completeReceipt"]
+    G -->|Failure or invalid result| Y
+    G -->|Completed| H["Prepare replayed=false outcome"]
+    F -->|Matching completed| I["Validate stored result and apply replay policy (US-GUARD-03)"]
+    I -->|Denied or invalid| Y
+    I -->|Allowed| J["Prepare replayed=true outcome"]
+    F -->|Conflict / pending / corrupt / error| Y
+    H --> K["#assertSettled; release savepoint"]
     J --> K
-    K --> V2["Confirm release, then check liveness"]
-    V2 -->|Live| M["Release frame; Lucid commits managed transaction"]
-    V2 -->|Lost after release| FR
-    M -->|Commit fails| T
-    M -->|Commit succeeds| O["Remember verified schema version; return outcome"]
-    K -->|Release or settlement error| Y
-    D2 -->|Error| Y["Abort and await nested children; attempt savepoint rollback; rethrow"]
-    X --> Y
-    L -->|Invalid result or replay denial| Y
-    H -->|Error| Y
-    I -->|Error| Y
-    Y --> FR["Release frame"]
-    FR --> T["Lucid attempts managed rollback; execute rejects"]
+    K -->|Failure| Y
+    K -->|Released| L["Confirm release and #assertLive"]
+    L -->|Lost| R
+    L -->|Live| M["Release frame; Lucid commits"]
+    M -->|Commit fails| R
+    M -->|Committed| N["rememberCommitted; return outcome"]
+    Y --> R
 ```
 
 **Code references:** [API](../index.ts), [execution](../src/receipts.ts), [receipt schema checks](../src/receipt_schema.ts), [replay flow](US-GUARD-03-authorize-replay.md#code-flow), [Operation and ReceiptLimits](../src/types.ts).
