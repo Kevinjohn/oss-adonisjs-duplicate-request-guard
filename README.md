@@ -174,7 +174,7 @@ pending receipts. The diagnostic uses `updatedRowCount: 2` for any count above o
   covers savepoint unwinding and aborted nested operations. The
   [tagged v0.5.0 guide](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.5.0/README.md#contracts)
   documents SQLite writer locking.
-- **Runnable example using request deduplication v0.6.0**: [API notes controller](https://github.com/Kevinjohn/oss-adonisjs-starter-examples/blob/v0.19.0/apps/api/app/controllers/notes_controller.ts)
+- **Runnable request deduplication example**: [API notes controller](https://github.com/Kevinjohn/oss-adonisjs-starter-examples/blob/v0.21.0/apps/api/app/controllers/notes_controller.ts)
   in [Starter Examples](https://github.com/Kevinjohn/oss-adonisjs-starter-examples).
 - **Project files**: [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md),
   [SECURITY.md](SECURITY.md).
