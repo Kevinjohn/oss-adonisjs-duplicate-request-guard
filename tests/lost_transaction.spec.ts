@@ -1,6 +1,7 @@
 import { test } from '@japa/runner'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { requestDeduplicator } from '../index.ts'
+import { acquireBoundDriverConnection, ConnectionWatcher } from '../src/connection_watcher.ts'
 import {
   addProof,
   makeAuthorizedOperationInput,
@@ -315,13 +316,44 @@ test.group('only the transaction that was lost is refused', () => {
     assert.lengthOf(await listReceipts(client), 2)
   })
 
+  test('an owner commit followed by restoring foreign key checks is not a loss', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    const watcher = new ConnectionWatcher()
+    watcher.watch(client)
+    await client.rawQuery('PRAGMA foreign_keys = ON')
+    const options = { enforceForeignCheck: false } as unknown as { isolationLevel?: never }
+
+    const openDuringCommit: { driver: boolean | undefined; watcher: boolean }[] = []
+    const connection = await client.transaction(async (trx) => {
+      const driver = await acquireBoundDriverConnection(trx)
+      watcher.trackBoundConnection(trx, driver)
+      assert.isTrue(watcher.isTransactionOpen(driver))
+      client.getWriteClient().client.on('query', ({ sql }: { sql: string }) => {
+        if (sql === 'COMMIT;') {
+          openDuringCommit.push({
+            driver: driver.inTransaction,
+            watcher: watcher.isTransactionOpen(driver),
+          })
+        }
+      })
+      return driver
+    }, options)
+
+    assert.deepEqual(openDuringCommit, [{ driver: true, watcher: false }])
+    assert.isFalse(connection.inTransaction)
+    assert.isFalse(watcher.isLost(connection))
+    assert.deepEqual(await client.rawQuery('PRAGMA foreign_keys'), [{ foreign_keys: 1 }])
+  })
+
   test('a raw COMMIT from the host is a loss too', async ({ assert }) => {
     const client = await prepareLostTransactionFixture()
     const { operation } = makeNoteOperation()
     requestDeduplicator.assertSupportedConnection(client)
     const trx = await client.transaction()
     try {
-      await trx.rawQuery('COMMIT')
+      await trx.rawQuery('COMMIT;')
       const outcome = await trx
         .transaction((child) =>
           requestDeduplicator.executeIn(child, operation, makeAuthorizedOperationInput(1))

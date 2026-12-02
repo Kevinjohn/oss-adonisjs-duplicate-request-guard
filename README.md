@@ -158,8 +158,9 @@ Import `errors` (or named constructors) from `@kevinjohn/adonisjs-request-dedupl
 unfinished receipt, such as re-entry from an operation callback),
 `E_INVALID_COMMAND_VALUE` (400), `E_CONCURRENT_OPERATION`, `E_UNAWAITED_NESTED_OPERATION`,
 `E_INVALID_COMMAND_RESULT`, `E_RECEIPT_NOT_PENDING`, `E_RECEIPT_SCHEMA`, `E_TRANSACTION_LOST` (500).
-The `errors` namespace also includes `E_INVALID_OPERATION_FRAME_TRANSITION` (500) for an
-internal operation lifecycle error.
+The `errors` namespace also includes `E_RECEIPT_CORRUPT` (500) when a matching stored receipt
+has an unknown lifecycle state and `E_INVALID_OPERATION_FRAME_TRANSITION` (500) for an internal
+operation lifecycle error.
 
 `E_RECEIPT_NOT_PENDING` reports “Command could not be completed”. Set
 `NODE_DEBUG=request-deduplication:receipts` to log whether completion matched zero or multiple

@@ -15,6 +15,7 @@ import {
   E_DUPLICATE_REQUEST_IN_PROGRESS,
   E_INVALID_COMMAND_RESULT,
   E_INVALID_COMMAND_VALUE,
+  E_RECEIPT_CORRUPT,
   E_RECEIPT_NOT_PENDING,
   E_RECEIPT_SCHEMA,
   E_UNAWAITED_NESTED_OPERATION,
@@ -30,6 +31,7 @@ import type {
   Outcome,
   PruneOptions,
   ReceiptLimits,
+  ReceiptState,
 } from './types.ts'
 import { writerRegistry, type LucidConnection } from './writer_registry.ts'
 
@@ -96,6 +98,12 @@ function assertIdentitySize(value: unknown, maxBytes: number): asserts value is 
       'Command identity fields must be text within the configured size limit'
     )
   }
+}
+
+/** Reads the stored state, including receipts from before the database checks were introduced. */
+function readReceiptState(state: unknown): ReceiptState {
+  if (state === 'pending' || state === 'completed') return state
+  throw new E_RECEIPT_CORRUPT()
 }
 
 /** Rejects an unreadable stored result without exposing its contents in a parse error. */
@@ -315,19 +323,21 @@ class RequestDeduplicator {
   #frames = new OperationFrameTracker()
   #schema = new ReceiptSchema()
 
-  /**
-   * Binds the operation to its connection and asks better-sqlite3 whether a transaction is still open
-   * on it: a host query may have ended it before this operation started. Anything but a confirmed open
-   * transaction is treated as lost.
-   */
-  async #bindAndAssertOpenTransaction(frame: Frame) {
-    // A transaction the host already completed no longer owns its connection: the pool may have
-    // handed it to a waiting transaction, which a mark here would refuse.
-    if (frame.trx.isCompleted) throw new E_TRANSACTION_LOST()
-    const connection = (frame.connection = await acquireBoundDriverConnection(frame.trx))
-    this.#connections.trackBoundConnection(frame.trx, connection)
-    this.#assertLive(frame)
+  /** Binds a Lucid owner to its live SQLite transaction without marking a successor's lease. */
+  async #bindOpenTransaction(trx: TransactionClientContract) {
+    // A completed transaction may share the connection with a waiting owner by now.
+    if (trx.isCompleted) throw new E_TRANSACTION_LOST()
+    const connection = await acquireBoundDriverConnection(trx)
+    if (trx.isCompleted) throw new E_TRANSACTION_LOST()
+    this.#connections.trackBoundConnection(trx, connection)
+    if (this.#connections.isLost(connection)) throw new E_TRANSACTION_LOST()
     return connection
+  }
+
+  #assertOpenTransaction(trx: TransactionClientContract, connection: DriverConnection) {
+    if (trx.isCompleted || !this.#connections.isTransactionOpen(connection)) {
+      throw new E_TRANSACTION_LOST()
+    }
   }
 
   /**
@@ -337,9 +347,7 @@ class RequestDeduplicator {
    * write, but its parent waits for it, so those writes stay inside the parent's open savepoint.
    */
   #assertLive(frame: Frame) {
-    if (frame.connection && this.#connections.isLost(frame.connection)) {
-      throw new E_TRANSACTION_LOST()
-    }
+    if (frame.connection) this.#assertOpenTransaction(frame.trx, frame.connection)
     if (frame.phase.kind === 'aborted') throw new E_UNAWAITED_NESTED_OPERATION()
   }
 
@@ -424,7 +432,8 @@ class RequestDeduplicator {
   }: ClaimedRunInput<Payload, Authorization, Result>): Promise<Outcome<Result>> {
     this.#assertLive(frame)
     this.#frames.advance(frame, 'bind')
-    const connection = await this.#bindAndAssertOpenTransaction(frame)
+    const connection = (frame.connection = await this.#bindOpenTransaction(trx))
+    this.#assertLive(frame)
     // A deferred transaction that reads before taking the writer lock can fail with SQLITE_BUSY_SNAPSHOT.
     const schemaVersion = await this.#schema.lockAndVerify(trx, connection)
     onSchemaVerified?.(connection, schemaVersion)
@@ -534,7 +543,7 @@ class RequestDeduplicator {
       ) {
         throw new E_DUPLICATE_REQUEST_CONFLICT()
       }
-      if (row.state !== 'completed') throw new E_DUPLICATE_REQUEST_IN_PROGRESS()
+      if (readReceiptState(row.state) === 'pending') throw new E_DUPLICATE_REQUEST_IN_PROGRESS()
       this.#assertLive(frame)
       let result = parseStoredResult<Result>(row.result, maxResultBytes)
       // Only an explicit redaction can replace the original result.
@@ -702,8 +711,9 @@ class RequestDeduplicator {
   }
 
   /**
-   * Deletes completed receipts last updated strictly before `olderThan`. After pruning, the same
-   * identity runs as a fresh operation again, so keep receipts at least as long as clients may retry.
+   * Owns its transaction. Deletes completed receipts last updated strictly before `olderThan`.
+   * The same identity can run again after pruning, so keep receipts for at least as long as clients
+   * may retry.
    *
    * @example
    * ```ts
@@ -715,15 +725,25 @@ class RequestDeduplicator {
    * ```
    */
   async pruneReceipts(client: QueryClientContract, options: PruneOptions): Promise<number> {
+    if (client.isTransaction) {
+      throw new InvalidArgumentsException('pruneReceipts owns its transaction')
+    }
     this.assertSupportedConnection(client)
     // Throws for an invalid Date, before any query.
     const cutoff = options.olderThan.toISOString()
-    const query = client.from(QUALIFIED_RECEIPTS_TABLE).where('state', 'completed')
-    // Stored timestamps have four-digit years. A year above 9999 is written "+YYYYYY", which sorts
-    // before them as text, yet every stored receipt is older. (A year before 0 sorts first and
-    // deletes nothing, which is also right.)
-    if (!cutoff.startsWith('+')) void query.where('updated_at', '<', cutoff)
-    return Number(await query.delete())
+    return client.transaction(async (trx) => {
+      const connection = await this.#bindOpenTransaction(trx)
+      await this.#schema.lockAndVerify(trx, connection)
+      this.#assertOpenTransaction(trx, connection)
+      const query = trx.from(QUALIFIED_RECEIPTS_TABLE).where('state', 'completed')
+      // Stored timestamps have four-digit years. A year above 9999 is written "+YYYYYY", which sorts
+      // before them as text, yet every stored receipt is older. (A year before 0 sorts first and
+      // deletes nothing, which is also right.)
+      if (!cutoff.startsWith('+')) void query.where('updated_at', '<', cutoff)
+      const deleted = await query.delete()
+      this.#assertOpenTransaction(trx, connection)
+      return Number(deleted)
+    })
   }
 }
 

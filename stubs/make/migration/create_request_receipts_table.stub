@@ -19,6 +19,10 @@ export default class extends BaseSchema {
       table.string('payload_hash', 64).notNullable()
       table.string('state', 16).notNullable()
       table.text('result').nullable()
+      table.check("state IN ('pending', 'completed')")
+      table.check(
+        "(state = 'pending' AND result IS NULL) OR (state = 'completed' AND result IS NOT NULL)"
+      )
       table.string('created_at', 32).notNullable()
       table.string('updated_at', 32).notNullable().index()
       table.unique(['operation', 'command_id'])

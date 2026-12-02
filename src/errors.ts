@@ -106,6 +106,17 @@ export class ReceiptSchemaException extends Exception {
   }
 }
 
+/** A persisted receipt contains an unknown lifecycle state. */
+export class ReceiptCorruptException extends Exception {
+  static code = 'E_RECEIPT_CORRUPT'
+  static status = 500
+  static message = 'Request receipt has an invalid state'
+
+  constructor() {
+    super()
+  }
+}
+
 /** Completion found no pending receipt for the operation. */
 export class ReceiptNotPendingException extends Exception {
   static code = 'E_RECEIPT_NOT_PENDING'
@@ -141,6 +152,8 @@ export const E_DUPLICATE_REQUEST_IN_PROGRESS = DuplicateRequestInProgressExcepti
 export const E_INVALID_COMMAND_VALUE = InvalidCommandValueException
 /** Alias for the HTTP 500 exception for invalid operation result. */
 export const E_INVALID_COMMAND_RESULT = InvalidCommandResultException
+/** Alias for the corrupt receipt exception. */
+export const E_RECEIPT_CORRUPT = ReceiptCorruptException
 /** Alias for the receipt completion exception. */
 export const E_RECEIPT_NOT_PENDING = ReceiptNotPendingException
 /** Alias for the incompatible receipt schema exception. */
