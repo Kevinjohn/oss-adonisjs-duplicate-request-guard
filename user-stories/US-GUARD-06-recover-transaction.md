@@ -59,3 +59,11 @@ flowchart TD
 ```
 
 **Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L55), [#bindOpenTransaction and #assertLive](../src/receipts.ts#L337), [#runClaimed](../src/receipts.ts#L434), [E_TRANSACTION_LOST](../src/errors.ts#L142).
+
+## Orphaned pending receipt
+
+After an early commit, an operator may have to resolve a pending receipt before the host can retry.
+Follow the [recovery procedure](../README.md#recover-an-orphaned-pending-receipt), then pass the
+confirmed row ID and a standalone connection to `recoverPendingReceipt`. It removes that pending
+row under the SQLite writer lock and reports whether it was deleted. A completed receipt remains
+available for replay. See the [recovery tests](../tests/recover_pending_receipt.spec.ts).

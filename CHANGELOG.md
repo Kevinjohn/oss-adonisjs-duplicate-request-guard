@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `recoverPendingReceipt` for operators to remove one confirmed orphaned pending receipt
+  under the SQLite writer lock after verifying that re-execution is safe.
+
 ## 0.8.0 - 2026-12-02
 
 - Refresh the user-story catalogue against the current implementation.
