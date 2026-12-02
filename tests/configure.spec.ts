@@ -219,6 +219,38 @@ test('a failed publication releases the claim for a later configure', async ({ a
   }
 })
 
+for (const fails of [true, false]) {
+  test(`configure reports the ${fails ? 'publication' : 'cleanup'} failure when the claim cannot be removed`, async ({
+    assert,
+    fs,
+  }) => {
+    const root = fs.basePath
+    await fs.create('package.json', '{}')
+    const claim = join(root, '.request-receipts-configure.lock')
+    const publicationError = new Error('publication failed')
+    const command = {
+      app: {
+        migrationsPath: () => join(root, 'migrations'),
+        makePath: (name: string) => join(root, name),
+      },
+      createCodemods: async () => ({
+        makeUsingStub: async () => {
+          await mkdir(join(claim, 'occupied'))
+          if (fails) throw publicationError
+        },
+      }),
+    } as unknown as Configure
+
+    const [result] = await Promise.allSettled([configure(command)])
+    assert.deepEqual(await readdir(claim), ['occupied'])
+    assert.equal(result.status, 'rejected')
+    if (result.status === 'rejected') {
+      if (fails) assert.strictEqual(result.reason, publicationError)
+      else assert.equal(result.reason.code, 'ENOTEMPTY')
+    }
+  })
+}
+
 test('configure stops when the migrations directory cannot be read', async ({ assert }) => {
   const root = await mkdtemp(join(tmpdir(), 'adonisjs-duplicate-request-guard-unreadable-'))
   try {

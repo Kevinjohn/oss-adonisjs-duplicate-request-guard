@@ -27,6 +27,7 @@ test('a child aborted during reservation never parses authorization and retries 
     authorization: { proofToken: `p${sequenceNumber}` },
   })
 
+  using hooks = internalHooks.scope({ onUnwind: release.resolve })
   const error = await client.transaction(async (trx) => {
     const rawQuery = trx.rawQuery.bind(trx)
     // Keep real SQL; only delay delivery of the child's reservation result to executeIn.
@@ -55,20 +56,15 @@ test('a child aborted during reservation never parses authorization and retries 
       ])
       throw parentError
     }
-    internalHooks.onUnwind = () => {
-      internalHooks.onUnwind = undefined
-      release.resolve()
-    }
     try {
-      const failure = await requestDeduplicator
-        .executeIn(trx, parent.operation, makeOperationInput(1))
+      const failure = await hooks
+        .run(() => requestDeduplicator.executeIn(trx, parent.operation, makeOperationInput(1)))
         .catch((caught) => caught)
       const childError = await childResult
       assert.equal((childError as { code?: string }).code, 'E_UNAWAITED_NESTED_OPERATION')
       return failure
     } finally {
       trx.rawQuery = rawQuery
-      internalHooks.onUnwind = undefined
       release.resolve()
     }
   })

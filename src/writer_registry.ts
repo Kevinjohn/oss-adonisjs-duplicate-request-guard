@@ -1,48 +1,64 @@
 import { RuntimeException } from '@adonisjs/core/exceptions'
 
-/** A Lucid connection: `client` is its knex instance, unset once the connection is closed. */
-export interface LucidConnection {
-  name: string
-  client?: unknown
-  once(event: 'disconnect', listener: () => void): unknown
+interface WritePool {
+  on(event: 'poolDestroySuccess', listener: () => void): void
 }
 
-/**
- * Tracks SQLite files by real path and the open Lucid connections that ran operations against them.
- */
+/** The active write pool is cleared when Lucid or Knex closes it. */
+export interface LucidConnection {
+  name: string
+  pool: WritePool | null | undefined
+}
+
+interface WriterClaim {
+  pool: WritePool
+}
+
+type WriterState = { kind: 'available' } | { kind: 'registered'; writer: LucidConnection }
+
+/** Tracks the one active Lucid writer per SQLite real path. */
 export class WriterRegistry {
-  #writersByDatabasePath = new Map<string, Set<LucidConnection>>()
+  #writersByDatabasePath = new Map<string, LucidConnection>()
+  #claimsByWriter = new WeakMap<LucidConnection, Map<string, WriterClaim>>()
+
+  #state(file: string): WriterState {
+    const writer = this.#writersByDatabasePath.get(file)
+    // Recover when Knex cleared or replaced a pool whose destruction callback was removed.
+    if (!writer?.pool) return { kind: 'available' }
+    const claim = this.#claimsByWriter.get(writer)?.get(file)
+    if (claim?.pool !== writer.pool) return { kind: 'available' }
+    return { kind: 'registered', writer }
+  }
 
   has(file: string) {
-    return this.#writersByDatabasePath.has(file)
+    return this.#state(file).kind === 'registered'
   }
 
+  /** Claims the file for the connection's current pool. Reconnecting creates a new pool. */
   register(file: string, connection: LucidConnection) {
-    const writers = this.#writersByDatabasePath.get(file) ?? new Set<LucidConnection>()
-    // Fallback for a close that never emitted 'disconnect' (for example a listener removed by the host).
-    for (const writer of writers) {
-      if (writer.client === undefined) writers.delete(writer)
-    }
-    const other = [...writers].find((writer) => writer !== connection)
-    if (other) {
+    const state = this.#state(file)
+    if (state.kind === 'registered') {
+      if (state.writer === connection) return
       throw new RuntimeException(
-        `SQLite connections "${other.name}" and "${connection.name}" share ${file}; run guarded commands through one connection`
+        `SQLite connections "${state.writer.name}" and "${connection.name}" share ${file}; run guarded commands through one connection`
       )
     }
-    if (!writers.has(connection)) {
-      writers.add(connection)
-      // Lucid emits it once the connection's pool is destroyed (manager.close, closeAll, patch).
-      connection.once('disconnect', () => this.#release(file, connection))
-    }
-    this.#writersByDatabasePath.set(file, writers)
-  }
-
-  /** Forgets a closed connection, and its file once no open connection uses it. */
-  #release(file: string, connection: LucidConnection) {
-    const writers = this.#writersByDatabasePath.get(file)
-    if (!writers) return
-    writers.delete(connection)
-    if (writers.size === 0) this.#writersByDatabasePath.delete(file)
+    const pool = connection.pool
+    if (!pool)
+      throw new RuntimeException(`SQLite connection "${connection.name}" has no write pool`)
+    const claims = this.#claimsByWriter.get(connection) ?? new Map<string, WriterClaim>()
+    const claim = { pool }
+    // Lucid emits the same disconnect event for a read pool and clears its connection listeners.
+    // The write pool reports its own destruction and removes its listeners afterwards.
+    pool.on('poolDestroySuccess', () => {
+      if (this.#writersByDatabasePath.get(file) === connection && claims.get(file) === claim) {
+        this.#writersByDatabasePath.delete(file)
+        claims.delete(file)
+      }
+    })
+    claims.set(file, claim)
+    this.#claimsByWriter.set(connection, claims)
+    this.#writersByDatabasePath.set(file, connection)
   }
 }
 

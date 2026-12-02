@@ -7,6 +7,7 @@ import { AppFactory } from '@adonisjs/core/factories/app'
 import { LoggerFactory } from '@adonisjs/core/factories/logger'
 import { Emitter } from '@adonisjs/core/events'
 import { Database } from '@adonisjs/lucid/database'
+import type { SqliteConfig } from '@adonisjs/lucid/types/database'
 import * as api from '../index.ts'
 import { requestDeduplicator } from '../index.ts'
 import { writerRegistry } from '../src/receipts.ts'
@@ -31,6 +32,16 @@ function openTestDatabase(filename: string) {
     new LoggerFactory().create(),
     new Emitter(app)
   )
+}
+
+function makeWriterPool() {
+  const listeners: (() => void)[] = []
+  const pool = {
+    on(_event: 'poolDestroySuccess', listener: () => void) {
+      listeners.push(listener)
+    },
+  }
+  return { listeners, pool }
 }
 
 test.group('only better-sqlite3 is supported', () => {
@@ -75,6 +86,50 @@ test.group('shared SQLite file detection', () => {
     assert.isFalse(outcome.replayed)
   })
 
+  test('closing a Lucid read pool leaves its live write pool registered', async ({ assert }) => {
+    const { db, file } = await createDatabase()
+    const readFile = join(dirname(file), 'reader.sqlite3')
+    // Lucid's SQLite config type omits replicas, but the runtime creates separate Knex pools.
+    const config = {
+      client: 'better-sqlite3',
+      connection: { filename: file },
+      useNullAsDefault: true,
+      replicas: {
+        read: { connection: [{ filename: readFile }] },
+        write: { connection: { filename: file } },
+      },
+    } as unknown as SqliteConfig
+    db.manager.add('replicated', config)
+    requestDeduplicator.assertSupportedConnection(db.connection('replicated'))
+    const lucid = db.manager.get('replicated')?.connection
+    const reader = lucid?.readClient
+    const writer = lucid?.client
+    if (!lucid || !reader || !writer) throw new Error('Expected separate Lucid clients')
+    try {
+      assert.notStrictEqual(lucid.readPool, lucid.pool)
+      await reader.raw('SELECT 1')
+      await writer.raw('SELECT 1')
+      let disconnects = 0
+      lucid.once('disconnect', () => {
+        disconnects++
+      })
+
+      await reader.destroy()
+      assert.equal(disconnects, 1)
+      assert.strictEqual(lucid.client, writer)
+      assert.throws(
+        () => requestDeduplicator.assertSupportedConnection(db.connection()),
+        /SQLite connections "replicated" and "sqlite" share/
+      )
+
+      await writer.destroy()
+      assert.isFalse(writerRegistry.has(file))
+      assert.doesNotThrow(() => requestDeduplicator.assertSupportedConnection(db.connection()))
+    } finally {
+      await lucid.disconnect()
+    }
+  })
+
   test('closing connections on distinct files leaves nothing in the registry', async ({
     assert,
   }) => {
@@ -83,41 +138,80 @@ test.group('shared SQLite file detection', () => {
     for (const sequenceNumber of [1, 2, 3]) {
       const db = openTestDatabase(join(dir, `tenant${sequenceNumber}.sqlite3`))
       const connection = db.connection()
-      // Repeated use registers one disconnect listener, beside Lucid's own.
-      for (let i = 0; i < 3; i++) requestDeduplicator.assertSupportedConnection(connection)
-      const lucid = db.manager.get('sqlite')?.connection
-      assert.equal(lucid?.listenerCount('disconnect'), 2)
+      requestDeduplicator.assertSupportedConnection(connection)
       assert.isTrue(writerRegistry.has(join(dir, `tenant${sequenceNumber}.sqlite3`)))
       await db.manager.closeAll()
       assert.isFalse(writerRegistry.has(join(dir, `tenant${sequenceNumber}.sqlite3`)))
     }
   })
 
-  test('a closed connection that never emitted disconnect is still swept', async ({ assert }) => {
+  test('a closed write pool is swept even if its destruction listeners were removed', async ({
+    assert,
+  }) => {
     const { db, file } = await createDatabase()
     db.manager.add('first', { client: 'better-sqlite3', connection: { filename: file } })
     requestDeduplicator.assertSupportedConnection(db.connection('first'))
-    // A host that strips the connection's listeners: the close below emits to no one.
-    db.manager.get('first')?.connection?.removeAllListeners('disconnect')
+    const pool = db.manager.get('first')?.connection?.pool
+    if (!pool) throw new Error('Expected a live SQLite write pool')
+    // Remove Lucid's pool cleanup listener as well as the writer registration callback.
+    pool.removeAllListeners('poolDestroySuccess')
     await db.manager.close('first')
     assert.doesNotThrow(() => requestDeduplicator.assertSupportedConnection(db.connection()))
   })
 
-  test('a redundant disconnect event after the file entry was removed is ignored', ({ assert }) => {
+  test('the same Lucid object registers its new write pool on reconnect', async ({ assert }) => {
+    const { db, file } = await createDatabase()
+    const client = db.connection()
+    requestDeduplicator.assertSupportedConnection(client)
+    const lucid = db.manager.get('sqlite')?.connection
+    if (!lucid) throw new Error('Expected a live SQLite writer')
+    const pool = lucid.pool
+    lucid.removeAllListeners('disconnect')
+    await lucid.disconnect()
+    lucid.connect()
+    requestDeduplicator.assertSupportedConnection(client)
+    assert.notStrictEqual(lucid.pool, pool)
+    assert.isTrue(writerRegistry.has(file))
+    await lucid.disconnect()
+    assert.isFalse(writerRegistry.has(file))
+  })
+
+  test('an old write pool callback cannot release a newer registration for the same object', ({
+    assert,
+  }) => {
     const registry = new WriterRegistry()
-    let onDisconnect: (() => void) | undefined
-    const connection: LucidConnection = {
-      name: 'sqlite',
-      client: {},
-      once(_event, listener) {
-        onDisconnect = listener
-      },
-    }
-    registry.register('/tmp/redundant-disconnect.sqlite3', connection)
-    assert.isTrue(registry.has('/tmp/redundant-disconnect.sqlite3'))
-    onDisconnect?.()
-    assert.isFalse(registry.has('/tmp/redundant-disconnect.sqlite3'))
-    assert.doesNotThrow(() => onDisconnect?.())
+    const first = makeWriterPool()
+    const second = makeWriterPool()
+    const connection: LucidConnection = { name: 'sqlite', pool: first.pool }
+    const file = '/tmp/reconnected-writer.sqlite3'
+    for (let i = 0; i < 3; i++) registry.register(file, connection)
+    assert.lengthOf(first.listeners, 1)
+    connection.pool = second.pool
+    registry.register(file, connection)
+    assert.lengthOf(second.listeners, 1)
+    first.listeners[0]()
+    assert.isTrue(registry.has(file))
+    second.listeners[0]()
+    assert.isFalse(registry.has(file))
+  })
+
+  test('a redundant write pool destruction callback is ignored', ({ assert }) => {
+    const registry = new WriterRegistry()
+    const { listeners, pool } = makeWriterPool()
+    const connection: LucidConnection = { name: 'sqlite', pool }
+    const file = '/tmp/redundant-pool-destruction.sqlite3'
+    registry.register(file, connection)
+    assert.isTrue(registry.has(file))
+    listeners[0]()
+    assert.isFalse(registry.has(file))
+    assert.doesNotThrow(listeners[0])
+  })
+
+  test('a connection without a write pool is refused', ({ assert }) => {
+    const registry = new WriterRegistry()
+    const file = '/tmp/closed-writer.sqlite3'
+    assert.throws(() => registry.register(file, { name: 'sqlite', pool: null }), /no write pool/)
+    assert.isFalse(registry.has(file))
   })
 
   test('a second Database with the same connection name and file is refused', async ({

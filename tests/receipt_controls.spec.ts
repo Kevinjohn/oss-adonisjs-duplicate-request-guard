@@ -232,6 +232,70 @@ test.group('receipt schema verification', () => {
     })
   }
 
+  test('a host savepoint can reuse an uncommitted schema cookie for different indexes', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    const { operation, calls } = makeTrackedOperation()
+    const input = makeOperationInput(1, { actorId: 'barbara-gordon' })
+    await requestDeduplicator.execute(client, operation, input)
+
+    await client.transaction(async (trx) => {
+      await trx.rawQuery('SAVEPOINT host_schema')
+      await trx.rawQuery('CREATE TABLE host_fixture (id integer)')
+      const verifiedCookie = await trx.rawQuery('PRAGMA main.schema_version')
+      const replay = await requestDeduplicator.executeIn(trx, operation, input)
+      assert.isTrue(replay.replayed)
+      await trx.rawQuery('ROLLBACK TO SAVEPOINT host_schema')
+      await trx.rawQuery(`DROP INDEX ${COMMAND_INDEX}`)
+      assert.deepEqual(await trx.rawQuery('PRAGMA main.schema_version'), verifiedCookie)
+      await assert.rejects(
+        () => requestDeduplicator.executeIn(trx, operation, input),
+        errors.E_RECEIPT_SCHEMA
+      )
+      await trx.rawQuery('ROLLBACK TO SAVEPOINT host_schema')
+      await trx.rawQuery('RELEASE SAVEPOINT host_schema')
+    })
+    assert.deepEqual(calls, ['access', 'work', 'access', 'replay'])
+  })
+
+  test('a failed managed owner leaves index verification cold for the next operation', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    const { operation } = makeTrackedOperation()
+    const input = makeOperationInput(1, { actorId: 'barbara-gordon' })
+    const failure = new Error('managed work failed')
+    await assert.rejects(
+      () =>
+        requestDeduplicator.execute(
+          client,
+          {
+            ...operation,
+            work() {
+              throw failure
+            },
+          },
+          input
+        ),
+      failure.message
+    )
+
+    await client.transaction(async (trx) => {
+      const rawQuery = trx.rawQuery.bind(trx)
+      const queries: string[] = []
+      trx.rawQuery = new Proxy(rawQuery, {
+        apply(target, receiver, args) {
+          queries.push(args[0])
+          return Reflect.apply(target, receiver, args)
+        },
+      })
+      const outcome = await requestDeduplicator.executeIn(trx, operation, input)
+      assert.isFalse(outcome.replayed)
+      assert.isTrue(queries.some((sql) => sql.includes('pragma_index_list')))
+    })
+  })
+
   test('a rolled-back schema version is never reused as a cached verdict', async ({ assert }) => {
     const { client } = await createDatabase()
     const { operation, calls } = makeTrackedOperation()

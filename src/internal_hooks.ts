@@ -1,25 +1,44 @@
-/**
- * Test-only seams, not exported from the package entry: `onClosing` runs when an operation starts to
- * complete or replay, `onUnwind` once an unwinding operation has taken its list of children.
- */
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+interface Hooks {
+  onClosing?: () => void
+  onUnwind?: () => void
+}
+
+type HookState = { kind: 'active'; hooks: Hooks } | { kind: 'disposed' }
+
+interface HookScope extends Disposable {
+  run<Result>(callback: () => Result): Result
+}
+
+/** Test seams available only to work started inside a live hook scope. */
 export class InternalHooks {
-  #onClosing?: () => void
-  #onUnwind?: () => void
+  #state = new AsyncLocalStorage<{ current: HookState }>()
 
-  set onClosing(hook: (() => void) | undefined) {
-    this.#onClosing = hook
+  /** Includes asynchronous descendants until the returned scope is disposed. */
+  scope(hooks: Hooks): HookScope {
+    const state: { current: HookState } = { current: { kind: 'active', hooks } }
+    return {
+      run: (callback) => this.#state.run(state, callback),
+      [Symbol.dispose]() {
+        state.current = { kind: 'disposed' }
+      },
+    }
   }
 
-  set onUnwind(hook: (() => void) | undefined) {
-    this.#onUnwind = hook
+  #emit(event: keyof Hooks) {
+    const state = this.#state.getStore()?.current
+    if (state?.kind === 'active') state.hooks[event]?.()
   }
 
+  /** Runs when an operation starts to complete or replay. */
   emitClosing() {
-    this.#onClosing?.()
+    this.#emit('onClosing')
   }
 
+  /** Runs after an unwinding operation takes its list of children. */
   emitUnwind() {
-    this.#onUnwind?.()
+    this.#emit('onUnwind')
   }
 }
 

@@ -8,12 +8,23 @@ export const RECEIPTS_TABLE = 'request_receipts'
 /** Qualify receipt queries so that a temporary table cannot shadow the migrated table. */
 export const QUALIFIED_RECEIPTS_TABLE = `main.${RECEIPTS_TABLE}`
 
+/** The main schema cookie observed while the receipt schema was locked and verified. */
+export interface VerifiedReceiptSchema {
+  connection: DriverConnection
+  cookie: number
+}
+
+type SchemaCache = { kind: 'unverified' } | { kind: 'committed'; cookie: number }
+
 /** Successful schema versions confirmed by a committed managed transaction. */
 export class ReceiptSchema {
-  #versions = new WeakMap<DriverConnection, number>()
+  #cache = new WeakMap<DriverConnection, SchemaCache>()
 
   /** Takes the writer lock before inspecting the receipt indexes. */
-  async lockAndVerify(trx: TransactionClientContract, connection: DriverConnection) {
+  async lockAndVerify(
+    trx: TransactionClientContract,
+    connection: DriverConnection
+  ): Promise<VerifiedReceiptSchema> {
     try {
       await trx.rawQuery(`UPDATE ${QUALIFIED_RECEIPTS_TABLE} SET id = id WHERE 0`)
     } catch (error) {
@@ -27,10 +38,12 @@ export class ReceiptSchema {
       throw error
     }
 
-    const [{ schema_version: version }] = (await trx.rawQuery('PRAGMA main.schema_version')) as {
+    const [{ schema_version: cookie }] = (await trx.rawQuery('PRAGMA main.schema_version')) as {
       schema_version: number
     }[]
-    if (this.#versions.get(connection) === version) return version
+    const cache = this.#cache.get(connection) ?? { kind: 'unverified' }
+    const verification = { connection, cookie }
+    if (cache.kind === 'committed' && cache.cookie === cookie) return verification
 
     // Match full unique indexes on exactly two real key columns, regardless of name or order.
     const indexes = (await trx.rawQuery(
@@ -49,10 +62,11 @@ export class ReceiptSchema {
     )) as { identity_column: string }[]
     const columns = new Set(indexes.map(({ identity_column: column }) => column))
     if (!columns.has('command_id') || !columns.has('request_key')) throw new E_RECEIPT_SCHEMA()
-    return version
+    return verification
   }
 
-  rememberCommitted(connection: DriverConnection, version: number) {
-    this.#versions.set(connection, version)
+  /** Call after the managed owner commits. Host transactions can roll back and reuse a cookie. */
+  rememberCommitted({ connection, cookie }: VerifiedReceiptSchema) {
+    this.#cache.set(connection, { kind: 'committed', cookie })
   }
 }

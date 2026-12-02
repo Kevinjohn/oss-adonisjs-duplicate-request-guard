@@ -23,7 +23,11 @@ import {
 } from './errors.ts'
 import { internalHooks } from './internal_hooks.ts'
 import { OperationFrameTracker, type Frame } from './operation_frame_tracker.ts'
-import { QUALIFIED_RECEIPTS_TABLE, ReceiptSchema } from './receipt_schema.ts'
+import {
+  QUALIFIED_RECEIPTS_TABLE,
+  ReceiptSchema,
+  type VerifiedReceiptSchema,
+} from './receipt_schema.ts'
 import type {
   ExecuteInput,
   Operation,
@@ -188,7 +192,11 @@ async function abortChildren(frames: OperationFrameTracker, frame: Frame) {
   for (const child of openChildFrames) {
     markFrameAborted(frames, child)
   }
-  internalHooks.emitUnwind()
+  try {
+    internalHooks.emitUnwind()
+  } catch {
+    // A test hook failure must leave the parent waiting for its children before rollback.
+  }
   const childRunResults = await Promise.allSettled(openChildFrames.map((child) => child.run))
   return childRunResults.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
 }
@@ -249,14 +257,17 @@ function snapshotInput<Payload, Authorization, Result>(
   }
 }
 
-type SchemaVerified = (connection: DriverConnection, version: number) => void
+/** The operation outcome and its verified schema cookie, available to the transaction owner. */
+interface TransactionRunResult<Result> {
+  outcome: Outcome<Result>
+  verifiedSchema: VerifiedReceiptSchema
+}
 
 /** An operation to run on a transaction, with its input admitted once the transaction is claimed. */
 interface TransactionRunInput<Payload, Authorization, Result> {
   trx: TransactionClientContract
   operation: Operation<Payload, Authorization, Result>
   admitInput: () => AdmittedInput<Payload, Result>
-  onSchemaVerified?: SchemaVerified
   /** Called with the operation's frame as soon as it is claimed, before any await. */
   onClaimed?: (frame: Frame) => void
 }
@@ -267,7 +278,6 @@ interface ClaimedRunInput<Payload, Authorization, Result> {
   frame: Frame
   operation: Operation<Payload, Authorization, Result>
   input: AdmittedInput<Payload, Result>
-  onSchemaVerified?: SchemaVerified
 }
 
 /**
@@ -380,9 +390,8 @@ class RequestDeduplicator {
     trx,
     operation,
     admitInput,
-    onSchemaVerified,
     onClaimed,
-  }: TransactionRunInput<Payload, Authorization, Result>): Promise<Outcome<Result>> {
+  }: TransactionRunInput<Payload, Authorization, Result>): Promise<TransactionRunResult<Result>> {
     if (!trx.isTransaction) {
       throw new InvalidArgumentsException('executeIn requires a transaction client')
     }
@@ -395,15 +404,14 @@ class RequestDeduplicator {
       // it as its error's cause.
       const run = this.#frames.run(frame, async () => {
         try {
-          const outcome = await this.#runClaimed({
+          const result = await this.#runClaimed({
             trx,
             frame,
             operation,
             input: admitted,
-            onSchemaVerified,
           })
           this.#assertLive(frame)
-          return outcome
+          return result
         } catch (error) {
           // An enclosing operation may abort this one before it publishes its outcome.
           if (frame.phase.kind === 'aborted' && !(error instanceof E_UNAWAITED_NESTED_OPERATION)) {
@@ -428,15 +436,13 @@ class RequestDeduplicator {
     frame,
     operation,
     input,
-    onSchemaVerified,
-  }: ClaimedRunInput<Payload, Authorization, Result>): Promise<Outcome<Result>> {
+  }: ClaimedRunInput<Payload, Authorization, Result>): Promise<TransactionRunResult<Result>> {
     this.#assertLive(frame)
     this.#frames.advance(frame, 'bind')
     const connection = (frame.connection = await this.#bindOpenTransaction(trx))
     this.#assertLive(frame)
     // A deferred transaction that reads before taking the writer lock can fail with SQLITE_BUSY_SNAPSHOT.
-    const schemaVersion = await this.#schema.lockAndVerify(trx, connection)
-    onSchemaVerified?.(connection, schemaVersion)
+    const verifiedSchema = await this.#schema.lockAndVerify(trx, connection)
     const context: OperationContext<Payload> = Object.freeze({
       actorId: input.actorId,
       scopeId: input.scopeId,
@@ -459,7 +465,7 @@ class RequestDeduplicator {
       await trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
       this.#frames.advance(frame, 'confirmRelease')
       this.#assertLive(frame)
-      return outcome
+      return { outcome, verifiedSchema }
     } catch (error) {
       // Before any await: from here on a new child would not be waited for, so claim() refuses it.
       const unwind = this.#frames.advance(frame, 'unwind')
@@ -638,6 +644,8 @@ class RequestDeduplicator {
    * Then reserves the receipt and applies the replay policy or runs parseAuthorization,
    * authorizeExecute, work and completion. Callbacks and receipt writes share a savepoint, so a
    * failed result validation rolls back the work even if the host catches the error and commits.
+   * Reuses committed schema verification when SQLite's schema cookie matches. A host transaction
+   * can roll back a schema change and reuse its cookie, so this call never promotes a new cookie.
    * Await it before issuing any other query on `trx`.
    *
    * @example
@@ -661,7 +669,7 @@ class RequestDeduplicator {
       onClaimed: (frame) => {
         claimed = frame
       },
-    })
+    }).then(({ outcome }) => outcome)
     // The claim is synchronous. A nested operation's parent observes this promise only when it
     // reports the operation as its own failure's cause; awaiting callers see the same rejection.
     if (claimed?.parent) claimed.returned = run
@@ -693,20 +701,14 @@ class RequestDeduplicator {
     }
     this.assertSupportedConnection(client)
     const admitted = snapshotInput(input, operation, limits)
-    let verifiedSchema!: { connection: DriverConnection; version: number }
-    const outcome = await client.transaction((trx) =>
+    const { outcome, verifiedSchema } = await client.transaction((trx) =>
       this.#executeInTransaction({
         trx,
         operation,
         admitInput: () => admitted,
-        onSchemaVerified: (connection, version) => {
-          verifiedSchema = { connection, version }
-        },
       })
     )
-    // Never cache a schema version from an uncommitted caller-owned transaction. A rollback can
-    // restore an older version number, allowing a different future schema to reuse the number.
-    this.#schema.rememberCommitted(verifiedSchema.connection, verifiedSchema.version)
+    this.#schema.rememberCommitted(verifiedSchema)
     return outcome
   }
 
