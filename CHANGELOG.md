@@ -2,8 +2,15 @@
 
 ## Unreleased
 
-- Add `recoverPendingReceipt` for operators to remove one confirmed orphaned pending receipt
-  under the SQLite writer lock after verifying that re-execution is safe.
+## 0.9.0 - 2026-12-02
+
+- Add `requestDeduplicator.recoverPendingReceipt` to remove one confirmed orphaned pending
+  receipt by its stored row UUID. Pause traffic and jobs for the affected operation, wait for
+  in-flight attempts to finish, and reconcile committed writes and external effects before
+  confirming that re-execution is safe.
+- Recovery uses a standalone connection and takes the SQLite writer lock in its own
+  transaction. It leaves completed and unrelated receipts intact. Default pruning still
+  applies only to completed receipts.
 
 ## 0.8.0 - 2026-12-02
 

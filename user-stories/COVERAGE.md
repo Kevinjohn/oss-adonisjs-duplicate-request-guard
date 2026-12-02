@@ -1,6 +1,6 @@
 # Capability coverage
 
-Each row maps a reachable outcome to its story and the conditions under which it can be used. All six existing stories are retained and reconciled at package source baseline `fd7e57e7b20ed9daeb2e95468302f5febbd4a7b7`. “New” would mean newly documented, not newly implemented.
+Each row maps a reachable outcome to its story and the conditions under which it can be used. All six existing stories are retained and reconciled at package source baseline `v0.9.0`. “New” would mean newly documented, not newly implemented.
 
 | Story                                             | Action                                                       | Access                                                                                            | Status   | Catalogue |
 | ------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | -------- | --------- |
