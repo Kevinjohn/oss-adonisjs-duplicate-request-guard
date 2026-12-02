@@ -2,7 +2,7 @@
 
 As an application operator, I want to configure the receipt table and a supported SQLite connection so that deduplicated operations can reserve and complete durable identities.
 
-**Status:** Operator.
+**Status:** Operator
 **Access:** Host operator with migration and connection configuration access.
 **Entry:** `node ace configure @kevinjohn/adonisjs-request-deduplication`, followed by `node ace migration:run`.
 **Documentation:** [Install and connection contracts](../README.md#install).
@@ -15,7 +15,7 @@ As an application operator, I want to configure the receipt table and a supporte
 - Any entry ending `_create_request_receipts_table.ts` that is not a regular file stops configure with an error naming it, before anything is published: a directory, a broken link, and also a symbolic link that resolves to a regular migration file, which Lucid's inventory does not list. Replace it with a regular migration file or remove it, then rerun.
 - An installed file does not prove storage exists: include the publication directory in Lucid's configured migration paths or move the file there, then apply the migration; its down migration drops the receipts table and its replay history.
 - A missing migrations directory counts as no existing migration and the migration is published. Any other read failure of the migrations directory (for example permissions, or a file in its place) stops configure with that error before anything is published; fix the directory and rerun.
-- Configure takes an exclusive publication claim before checking for an existing migration. A simultaneous run fails with a rerun diagnostic; once publication finishes, a rerun preserves the migration. Configure attempts to release the claim even when publication fails; claim removal can fail and leave it behind. The operator may remove a stale empty lock directory only after confirming no configure is still running.
+- Configure takes an exclusive publication claim at `.request-receipts-configure.lock` in the application root before checking for an existing migration. A simultaneous run fails with a rerun diagnostic; once publication finishes, a rerun preserves the migration. Configure attempts to release the claim even when publication fails; claim removal can fail and leave it behind. The operator may remove a stale empty lock directory only after confirming no configure is still running.
 - The migration creates `request_receipts` with state/result consistency checks and unique operation/command-ID and operation/request-key indexes. Each must cover the entire table, use exactly those two key columns and use BINARY collation on both. Execution verifies both before calling the operation. It can reuse verification for the same schema version on the same connection after a successful managed commit. Missing or incompatible indexes raise `E_RECEIPT_SCHEMA`. An outdated cross-actor unique index can also raise this error if reservation hits it.
 - Public operations require better-sqlite3 and pool maximum one (the default). A competing open Lucid connection is refused when another still-open connection to the same resolved database file was registered by an operation or `assertSupportedConnection`; write-pool destruction removes registered owners, and registration treats a cleared or replaced pool as available. A late destruction event for an old pool does not clear a newer claim. Unregistered external writers, hard-linked paths and `file:` URI filenames are not detected. Each in-memory or blank-filename connection is independent. A file not created yet is identified through its directory's real path; any other failure to resolve the database path (for example a link loop, or a file used as a directory) surfaces as that filesystem error and the path is not registered.
 - The package provides APIs and a migration hook, without mounting HTTP routes or a scheduled cleanup job.
@@ -66,17 +66,17 @@ flowchart TD
     D --> T["Release publication claim"]
     C -->|No| E["codemods.makeUsingStub creates directories as needed and publishes migration"]
     E -->|Success| T
-    E -->|Throws| P["Attempt claim removal; propagate publication error"]
+    E -->|Throws| P["Attempt claim removal and preserve the original error"]
     N -->|Directory inspection fails| P
     C -->|Directory inspection fails| P
     T -->|Claim removal fails| W["Propagate filesystem error"]
     T -->|Claim removed| F["Host runs Lucid migration; existing file does not prove application"]
-    G["execute, executeIn, pruneReceipts or explicit host boot check"] --> H["assertSupportedConnection"]
+    G["execute, executeIn, pruneReceipts, recoverPendingReceipt or explicit host boot check"] --> H["assertSupportedConnection"]
     H --> I["Validate dialect and pool; start ConnectionWatcher.watch; for files call WriterRegistry.register"]
     I -->|Valid| J["Continue to the requested API"]
-    J -->|execute or executeIn| V["ReceiptSchema.lockAndVerify before callbacks"]
+    J -->|Execution or receipt maintenance| V["ReceiptSchema.lockAndVerify under the writer lock"]
     V -->|Invalid| S["Throw E_RECEIPT_SCHEMA"]
-    V -->|Valid| U["Continue to reservation and execution"]
+    V -->|Valid| U["Continue along execution or maintenance path"]
     I -->|Invalid| Q["RuntimeException"]
     I -->|Database path cannot be inspected| Q2["Filesystem error surfaces unchanged; nothing registered"]
 ```

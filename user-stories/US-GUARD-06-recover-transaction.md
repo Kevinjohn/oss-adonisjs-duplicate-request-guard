@@ -2,7 +2,7 @@
 
 As the host transaction owner, I want to recognise when SQLite has ended my transaction so that I can abandon the stale client and safely rerun eligible database work.
 
-**Status:** Current.
+**Status:** Current
 **Access:** Host application using a supported Lucid connection.
 **Entry:** A failed deduplicated call, or a subsequent `requestDeduplicator.executeIn(trx, operation, input)` on the affected client.
 **Documentation:** [Transaction contracts](../README.md#contracts)
@@ -48,22 +48,19 @@ flowchart TD
     L -.-> D
     D -->|No| E
     D -->|Yes| F["ReceiptSchema.lockAndVerify takes the writer lock and verifies the required receipt indexes before savepoint and work"]
+    F -->|Schema lock or verification fails| E2
     F --> G{"Liveness check or statement failure?"}
     G -->|Before savepoint opens| E2["Propagate error; release frame"]
     G -->|After savepoint opens| H["Unwind children; clean up if savepoint may remain open; release frame and reject"]
     G -->|None| I["Release savepoint"]
     I -->|Fails| H
     I -->|Succeeds| V["Confirm release and check liveness"]
-    V -->|Live| J["Release frame; return provisional outcome"]
+    V -->|Live| J2["#executeInTransaction checks liveness before retiring the frame"]
+    J2 -->|Live| J["Release frame and return provisional outcome"]
+    J2 -->|Lost| E
     V -->|Lost| H
 ```
 
 **Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L55), [#bindOpenTransaction and #assertLive](../src/receipts.ts#L337), [#runClaimed](../src/receipts.ts#L434), [E_TRANSACTION_LOST](../src/errors.ts#L142).
 
-## Orphaned pending receipt
-
-After an early commit, an operator may have to resolve a pending receipt before the host can retry.
-Follow the [recovery procedure](../README.md#recover-an-orphaned-pending-receipt), then pass the
-confirmed row ID and a standalone connection to `recoverPendingReceipt`. It removes that pending
-row under the SQLite writer lock and reports whether it was deleted. A completed receipt remains
-available for replay. See the [recovery tests](../tests/recover_pending_receipt.spec.ts).
+If an early commit left a durable pending receipt, the operator investigates and may remove it through [US-GUARD-07](US-GUARD-07-recover-pending-receipt.md) before the host resumes the action.
