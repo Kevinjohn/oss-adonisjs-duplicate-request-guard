@@ -733,18 +733,60 @@ class RequestDeduplicator {
     this.assertSupportedConnection(client)
     // Throws for an invalid Date, before any query.
     const cutoff = options.olderThan.toISOString()
-    return client.transaction(async (trx) => {
-      const connection = await this.#bindOpenTransaction(trx)
-      await this.#schema.lockAndVerify(trx, connection)
-      this.#assertOpenTransaction(trx, connection)
+    return this.#withLockedReceipts(client, async (trx) => {
       const query = trx.from(QUALIFIED_RECEIPTS_TABLE).where('state', 'completed')
       // Stored timestamps have four-digit years. A year above 9999 is written "+YYYYYY", which sorts
       // before them as text, yet every stored receipt is older. (A year before 0 sorts first and
       // deletes nothing, which is also right.)
       if (!cutoff.startsWith('+')) void query.where('updated_at', '<', cutoff)
       const deleted = await query.delete()
-      this.#assertOpenTransaction(trx, connection)
       return Number(deleted)
+    })
+  }
+
+  /**
+   * Removes one confirmed orphaned pending receipt by its stored row ID and returns whether it
+   * was removed. Owns its transaction and uses the SQLite writer lock.
+   *
+   * Before calling, quiesce the affected operation and verify that running it again is safe.
+   * A pending receipt can survive an early host commit alongside application writes.
+   *
+   * @example
+   * ```ts
+   * import { requestDeduplicator } from '@kevinjohn/adonisjs-request-deduplication'
+   * import db from '@adonisjs/lucid/services/db'
+   *
+   * const confirmedOrphanId = 'c0d0a4af-6515-49ac-8bd6-a9d31524658b'
+   * await requestDeduplicator.recoverPendingReceipt(db.connection(), confirmedOrphanId)
+   * ```
+   */
+  async recoverPendingReceipt(client: QueryClientContract, receiptId: string): Promise<boolean> {
+    if (client.isTransaction) {
+      throw new InvalidArgumentsException('recoverPendingReceipt owns its transaction')
+    }
+    this.assertSupportedConnection(client)
+    return this.#withLockedReceipts(client, async (trx) => {
+      const deleted = await trx
+        .from(QUALIFIED_RECEIPTS_TABLE)
+        .whereRaw('id COLLATE BINARY = ?', [receiptId])
+        .whereRaw("state COLLATE BINARY = 'pending'")
+        .whereNull('result')
+        .delete()
+      return Number(deleted) > 0
+    })
+  }
+
+  #withLockedReceipts<Result>(
+    client: QueryClientContract,
+    mutate: (trx: TransactionClientContract) => Promise<Result>
+  ): Promise<Result> {
+    return client.transaction(async (trx) => {
+      const connection = await this.#bindOpenTransaction(trx)
+      await this.#schema.lockAndVerify(trx, connection)
+      this.#assertOpenTransaction(trx, connection)
+      const result = await mutate(trx)
+      this.#assertOpenTransaction(trx, connection)
+      return result
     })
   }
 }

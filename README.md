@@ -149,7 +149,23 @@ schema needs no new migration.
   rejects, the host decides whether to continue and commit a still-usable transaction or roll
   back. Stop querying if the transaction has ended.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
-  once clients will no longer retry.
+  once clients will no longer retry. Pruning applies to completed receipts.
+
+### Recover an orphaned pending receipt
+
+A pending receipt normally lives inside the operation's open transaction. A pending receipt
+that remains after the transaction ends is an anomaly. For example, committing the host
+transaction early can leave a pending receipt alongside application writes.
+
+Pause traffic and jobs for the affected operation until its in-flight attempts have stopped.
+Investigate the cause and reconcile any committed writes and external effects, including
+outbox deliveries. Keep the receipt if running the operation again could duplicate an effect.
+Once you have confirmed it is safe to permit a fresh execution, use the stored
+`request_receipts.id` (the row UUID) with
+`requestDeduplicator.recoverPendingReceipt(db.connection(), confirmedOrphanId)`.
+The method owns its transaction, takes the SQLite writer lock and returns `true` if it deletes the
+pending row. It returns `false` if the row is absent or has since completed. The next matching
+request can run the operation again.
 
 ## Errors
 

@@ -11,7 +11,7 @@ Package source baseline `fd7e57e7b20ed9daeb2e95468302f5febbd4a7b7` (0.7.0). Test
 
 ## Shared source map
 
-- The shared `requestDeduplicator` instance exposes `execute`, `executeIn`, `assertSupportedConnection`, and `pruneReceipts`; these are instance methods, not standalone root exports.
+- The shared `requestDeduplicator` instance exposes the `execute`, `executeIn`, `assertSupportedConnection`, `pruneReceipts`, and `recoverPendingReceipt` instance methods.
 - Public exports and error symbols: [`index.ts`](../index.ts).
 - Operation/context/identity/result types: [`src/types.ts`](../src/types.ts).
 - Reservation, execution, replay and pruning: [`src/receipts.ts`](../src/receipts.ts). Open operations, lost transactions and writer ownership use [the frame tracker](../src/operation_frame_tracker.ts), [the connection watcher](../src/connection_watcher.ts) and [the writer registry](../src/writer_registry.ts).
