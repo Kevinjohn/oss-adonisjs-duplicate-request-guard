@@ -4,7 +4,7 @@ The [decision record](../DECISIONS.md) records the intentional difference betwee
 
 **GAP-01 — Guide wording needs a decision.** The [errors guide](../README.md#errors) describes `E_DUPLICATE_REQUEST_IN_PROGRESS` for a matching unfinished receipt. [Receipt handling](../src/receipts.ts) raises that error for `pending`, but raises `errors.E_RECEIPT_CORRUPT` for an unknown state. US-GUARD-01/03 describe both outcomes. Decide whether to narrow the guide wording; this catalogue refresh does not change the guide or implementation.
 
-**GAP-02 — Recovery no-op conditions.** The [recovery guide](../README.md#recover-an-orphaned-pending-receipt) gives absent and completed rows as reasons for returning `false`. [The recovery predicate](../src/receipts.ts#L788) also leaves an identified pending row with a non-null result intact. The current [migration](../stubs/make/migration/create_request_receipts_table.stub) prevents that state, but pre-constraint or custom schemas can differ. [US-GUARD-07](US-GUARD-07-recover-pending-receipt.md) gives the full predicate. Clarify the guide's no-op conditions for existing schemas.
+**GAP-02 — Recovery no-op conditions.** The [recovery guide](../README.md#recover-an-orphaned-pending-receipt) gives absent and completed rows as reasons for returning `false`. [The recovery predicate](../src/receipts.ts#L793) also leaves an identified pending row with a non-null result intact. The current [migration](../stubs/make/migration/create_request_receipts_table.stub) prevents that state, but pre-constraint or custom schemas can differ. [US-GUARD-07](US-GUARD-07-recover-pending-receipt.md) gives the full predicate. Clarify the guide's no-op conditions for existing schemas.
 
 ## Retained boundaries
 

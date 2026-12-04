@@ -6,7 +6,7 @@ As an application operator, I want to remove a confirmed orphaned pending receip
 **Access:** Trusted host maintenance code with a standalone supported Lucid connection. The operator must stop in-flight attempts and establish that rerunning the operation is safe.
 **Entry:** Call `requestDeduplicator.recoverPendingReceipt(client, receiptId)` from host maintenance code.
 **Documentation:** [Recover an orphaned pending receipt](../README.md#recover-an-orphaned-pending-receipt)
-**Source:** [Recovery and writer transaction](../src/receipts.ts#L788), [receipt schema](../src/receipt_schema.ts)
+**Source:** [Recovery and writer transaction](../src/receipts.ts#L793), [receipt schema](../src/receipt_schema.ts)
 **Coverage:** [Targeted recovery tests](../tests/recover_pending_receipt.spec.ts)
 
 ## Acceptance criteria
@@ -52,4 +52,4 @@ flowchart TD
     H -->|Liveness or commit error| R
 ```
 
-**Code references:** [Public API](../index.ts), [recovery and shared maintenance transaction](../src/receipts.ts#L788), [writer locking and qualified table](../src/receipt_schema.ts), [transaction loss](US-GUARD-06-recover-transaction.md).
+**Code references:** [Public API](../index.ts), [recovery and shared maintenance transaction](../src/receipts.ts#L793), [writer locking and qualified table](../src/receipt_schema.ts), [transaction loss](US-GUARD-06-recover-transaction.md).
