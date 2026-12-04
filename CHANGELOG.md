@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Nested Lucid transaction clients (`trx.transaction()`) now share their parent's operation stack,
+  so an unawaited or concurrent `executeIn` on one fails with `E_UNAWAITED_NESTED_OPERATION` or
+  `E_CONCURRENT_OPERATION` instead of committing work without a receipt.
+
 ## 0.9.0 - 2026-12-02
 
 - Add `requestDeduplicator.recoverPendingReceipt` to remove one confirmed orphaned pending
