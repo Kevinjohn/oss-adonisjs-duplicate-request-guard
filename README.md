@@ -56,8 +56,12 @@ For `0.3.1` and earlier under the old package name, see the
 
 ## Receipt limits
 
-Identity fields (`commandId`, `requestKey`, `scopeId`, and the encoded operation/actor tuple) each
-allow up to 1,024 UTF-8 bytes by default. Canonical JSON payloads and results each allow up to
+Identity fields (`commandId`, `requestKey`, `actorId`, `scopeId`, the operation name, and the
+encoded operation/actor tuple) each allow up to 1,024 UTF-8 bytes by default. A client
+`commandId` or `requestKey` that is not well-formed text within the limit, and a payload that is
+not plain JSON within its limit, throw `E_INVALID_COMMAND_VALUE` (400). The host supplies the
+actor, scope and operation name, so a value there that is not text within the limit throws
+`InvalidArgumentsException` (500). Canonical JSON payloads and results each allow up to
 65,536 UTF-8 bytes. The host can pass `ReceiptLimits` as the fourth argument to `execute` or
 `executeIn`. Each override must be a positive safe integer. Use consistent limits across retries.
 

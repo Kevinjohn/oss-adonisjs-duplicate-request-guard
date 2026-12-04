@@ -103,11 +103,31 @@ function assertIdentity(maxBytes: number, ...identity: unknown[]) {
   for (const value of identity) assertIdentitySize(value, maxBytes)
 }
 
-/** Checks a stored identity field before allocating its JSON representation. */
+/** Whether a stored identity field is text within the limit, checked before allocating its JSON. */
+function fitsIdentity(value: unknown, maxBytes: number): value is string {
+  return (
+    typeof value === 'string' && value.length <= maxBytes && Buffer.byteLength(value) <= maxBytes
+  )
+}
+
+/** Checks a client-supplied identity field: a wrong value is the client's mistake (400). */
 function assertIdentitySize(value: unknown, maxBytes: number): asserts value is string {
-  if (typeof value !== 'string' || value.length > maxBytes || Buffer.byteLength(value) > maxBytes) {
+  if (!fitsIdentity(value, maxBytes)) {
     throw new E_INVALID_COMMAND_VALUE(
       'Command identity fields must be text within the configured size limit'
+    )
+  }
+}
+
+/** Checks a host-supplied identity field: a wrong value is the host's mistake (500). */
+function assertHostIdentity(
+  value: unknown,
+  maxBytes: number,
+  field: string
+): asserts value is string {
+  if (!fitsIdentity(value, maxBytes)) {
+    throw new InvalidArgumentsException(
+      `Request deduplication ${field} must be text within limits.maxIdentityBytes (${maxBytes} bytes)`
     )
   }
 }
@@ -237,12 +257,12 @@ function snapshotInput<Payload, Authorization, Result>(
   const commandId = requestIdentity?.commandId
   const requestKey = requestIdentity?.requestKey
   assertIdentity(maxIdentityBytes, commandId, requestKey)
-  assertIdentitySize(actorId, maxIdentityBytes)
-  assertIdentitySize(scopeId, maxIdentityBytes)
-  assertIdentitySize(operationName, maxIdentityBytes)
+  assertHostIdentity(actorId, maxIdentityBytes, 'actorId')
+  assertHostIdentity(scopeId, maxIdentityBytes, 'scopeId')
+  assertHostIdentity(operationName, maxIdentityBytes, 'operation name')
   // A JSON tuple cannot be confused across the operation/actor boundary.
   const namespace = JSON.stringify([operationName, actorId])
-  assertIdentitySize(namespace, maxIdentityBytes)
+  assertHostIdentity(namespace, maxIdentityBytes, 'operation/actor tuple')
 
   const serializedPayload = serializeCanonicalJson(payload, maxPayloadBytes, refusePayload, 1)
   // Keep the original canonical hash and depth for receipts created by earlier releases.

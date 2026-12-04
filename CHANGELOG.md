@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- A host-supplied `actorId`, `scopeId` or operation name that is not a string or exceeds
+  `maxIdentityBytes`, alone or in the encoded operation/actor tuple, now throws
+  `InvalidArgumentsException` (500) instead of `E_INVALID_COMMAND_VALUE` (400). Client
+  `commandId`, `requestKey` and payload errors are unchanged.
+
 ### Changed
 
 - Refusals from `execute`, `pruneReceipts` and `recoverPendingReceipt` inside a transaction

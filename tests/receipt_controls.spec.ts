@@ -477,6 +477,52 @@ test.group('receipt limits', () => {
     assert.isFalse(outcome.replayed)
   })
 
+  test('a host identity field outside the limit is the host error, not the client 400', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    const { operation, calls } = makeTrackedOperation()
+    const input = makeOperationInput(1)
+    const cases = [
+      {
+        field: 'operation name',
+        operation: { ...operation, name: 'n'.repeat(1025) },
+        input,
+        limits: {},
+      },
+      { field: 'actorId', operation, input: { ...input, actorId: 123 as never }, limits: {} },
+      { field: 'scopeId', operation, input: { ...input, scopeId: 's'.repeat(1025) }, limits: {} },
+      // Each field fits in 20 bytes; the encoded ["notes.fixture","aaaaaaaaaa"] tuple does not.
+      {
+        field: 'operation/actor tuple',
+        operation,
+        input: { ...input, actorId: 'a'.repeat(10) },
+        limits: { maxIdentityBytes: 20 },
+      },
+    ]
+    for (const host of cases) {
+      const error = await requestDeduplicator
+        .execute(client, host.operation, host.input, host.limits)
+        .catch((failure) => failure)
+      assert.instanceOf(error, InvalidArgumentsException, host.field)
+      assert.notInstanceOf(error, errors.E_INVALID_COMMAND_VALUE, host.field)
+      assert.equal(error.status, 500, host.field)
+      assert.include(error.message, `${host.field} must be text within limits.maxIdentityBytes`)
+    }
+    assert.deepEqual(calls, [])
+
+    const clientError = await requestDeduplicator
+      .execute(client, operation, {
+        ...input,
+        requestIdentity: { commandId: 'c'.repeat(1025), requestKey: 'k1' },
+      })
+      .catch((failure) => failure)
+    assert.instanceOf(clientError, errors.E_INVALID_COMMAND_VALUE)
+    assert.equal(clientError.status, 400)
+    assert.deepEqual(calls, [])
+    assert.lengthOf(await listReceipts(client), 0)
+  })
+
   test('an oversized work result rolls back with its receipt even when the host commits', async ({
     assert,
   }) => {
