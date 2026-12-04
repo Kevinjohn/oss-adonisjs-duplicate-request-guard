@@ -39,9 +39,9 @@ import type {
   ReceiptLimits,
   ReceiptState,
 } from './types.ts'
-import { writerRegistry, type LucidConnection } from './writer_registry.ts'
+import { writerTracker, type LucidConnection } from './writer_tracker.ts'
 
-export { internalHooks, writerRegistry }
+export { internalHooks, writerTracker }
 
 export { RECEIPTS_TABLE } from './receipt_schema.ts'
 
@@ -458,8 +458,8 @@ class RequestDeduplicator {
       trx,
     })
 
-    // A raw savepoint on the caller's transaction, not a knex child transaction: knex would make
-    // every other use of `trx` (a nested executeIn, trx.transaction()) wait for the child, forever.
+    // A raw savepoint, not a knex child transaction: knex starts a child of `trx` only after its
+    // previous child settles, so a nested executeIn or `trx.transaction()` in `work` would hang.
     const savepoint = `drg_${randomUUID().replaceAll('-', '')}`
     this.#assertLive(frame)
     await trx.rawQuery(`SAVEPOINT ${savepoint}`)
@@ -643,7 +643,7 @@ class RequestDeduplicator {
     // Query and transaction clients share the dialect, which holds the query client and its connection.
     const connection = (client.dialect as unknown as { client: { connection: LucidConnection } })
       .client.connection
-    writerRegistry.register(file, connection)
+    writerTracker.register(file, connection)
   }
 
   /**

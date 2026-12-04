@@ -10,8 +10,8 @@ import { Database } from '@adonisjs/lucid/database'
 import type { SqliteConfig } from '@adonisjs/lucid/types/database'
 import * as api from '../index.ts'
 import { requestDeduplicator } from '../index.ts'
-import { writerRegistry } from '../src/receipts.ts'
-import { WriterRegistry, type LucidConnection } from '../src/writer_registry.ts'
+import { writerTracker } from '../src/receipts.ts'
+import { WriterTracker, type LucidConnection } from '../src/writer_tracker.ts'
 import {
   addProof,
   createDatabase,
@@ -123,7 +123,7 @@ test.group('shared SQLite file detection', () => {
       )
 
       await writer.destroy()
-      assert.isFalse(writerRegistry.has(file))
+      assert.isFalse(writerTracker.has(file))
       assert.doesNotThrow(() => requestDeduplicator.assertSupportedConnection(db.connection()))
     } finally {
       await lucid.disconnect()
@@ -139,9 +139,9 @@ test.group('shared SQLite file detection', () => {
       const db = openTestDatabase(join(dir, `tenant${sequenceNumber}.sqlite3`))
       const connection = db.connection()
       requestDeduplicator.assertSupportedConnection(connection)
-      assert.isTrue(writerRegistry.has(join(dir, `tenant${sequenceNumber}.sqlite3`)))
+      assert.isTrue(writerTracker.has(join(dir, `tenant${sequenceNumber}.sqlite3`)))
       await db.manager.closeAll()
-      assert.isFalse(writerRegistry.has(join(dir, `tenant${sequenceNumber}.sqlite3`)))
+      assert.isFalse(writerTracker.has(join(dir, `tenant${sequenceNumber}.sqlite3`)))
     }
   })
 
@@ -171,47 +171,47 @@ test.group('shared SQLite file detection', () => {
     lucid.connect()
     requestDeduplicator.assertSupportedConnection(client)
     assert.notStrictEqual(lucid.pool, pool)
-    assert.isTrue(writerRegistry.has(file))
+    assert.isTrue(writerTracker.has(file))
     await lucid.disconnect()
-    assert.isFalse(writerRegistry.has(file))
+    assert.isFalse(writerTracker.has(file))
   })
 
   test('an old write pool callback cannot release a newer registration for the same object', ({
     assert,
   }) => {
-    const registry = new WriterRegistry()
+    const tracker = new WriterTracker()
     const first = makeWriterPool()
     const second = makeWriterPool()
     const connection: LucidConnection = { name: 'sqlite', pool: first.pool }
     const file = '/tmp/reconnected-writer.sqlite3'
-    for (let i = 0; i < 3; i++) registry.register(file, connection)
+    for (let i = 0; i < 3; i++) tracker.register(file, connection)
     assert.lengthOf(first.listeners, 1)
     connection.pool = second.pool
-    registry.register(file, connection)
+    tracker.register(file, connection)
     assert.lengthOf(second.listeners, 1)
     first.listeners[0]()
-    assert.isTrue(registry.has(file))
+    assert.isTrue(tracker.has(file))
     second.listeners[0]()
-    assert.isFalse(registry.has(file))
+    assert.isFalse(tracker.has(file))
   })
 
   test('a redundant write pool destruction callback is ignored', ({ assert }) => {
-    const registry = new WriterRegistry()
+    const tracker = new WriterTracker()
     const { listeners, pool } = makeWriterPool()
     const connection: LucidConnection = { name: 'sqlite', pool }
     const file = '/tmp/redundant-pool-destruction.sqlite3'
-    registry.register(file, connection)
-    assert.isTrue(registry.has(file))
+    tracker.register(file, connection)
+    assert.isTrue(tracker.has(file))
     listeners[0]()
-    assert.isFalse(registry.has(file))
+    assert.isFalse(tracker.has(file))
     assert.doesNotThrow(listeners[0])
   })
 
   test('a connection without a write pool is refused', ({ assert }) => {
-    const registry = new WriterRegistry()
+    const tracker = new WriterTracker()
     const file = '/tmp/closed-writer.sqlite3'
-    assert.throws(() => registry.register(file, { name: 'sqlite', pool: null }), /no write pool/)
-    assert.isFalse(registry.has(file))
+    assert.throws(() => tracker.register(file, { name: 'sqlite', pool: null }), /no write pool/)
+    assert.isFalse(tracker.has(file))
   })
 
   test('a second Database with the same connection name and file is refused', async ({
@@ -319,7 +319,7 @@ test.group('shared SQLite file detection', () => {
         () => requestDeduplicator.assertSupportedConnection(db.connection()),
         /^ENOTDIR\b/
       )
-      assert.isFalse(writerRegistry.has(join(realpathSync(file), 'nested.sqlite3')))
+      assert.isFalse(writerTracker.has(join(realpathSync(file), 'nested.sqlite3')))
     } finally {
       await db.manager.closeAll()
     }

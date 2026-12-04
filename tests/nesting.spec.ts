@@ -870,3 +870,128 @@ test.group('an aborted branch admits and continues nothing', () => {
     assert.equal(await countRows(client, 'notes'), 0)
   })
 })
+
+test.group('nested Lucid clients share their parent transaction', () => {
+  test('an unawaited child on a nested client fails both and commits nothing', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    for (const sequenceNumber of [1, 2]) await addProof(client, `p${sequenceNumber}`)
+    const parent = makeNamedOperation('notes.parent')
+    const child = makeNamedOperation('notes.child')
+    const admitted = makeSignal()
+    const release = makeSignal()
+    let pending: Promise<unknown> = Promise.resolve()
+    child.hooks.afterAccess = async () => {
+      admitted.fire()
+      await release.fired
+    }
+    parent.hooks.afterWork = async ({ trx }) => {
+      pending = trx.transaction((nested) =>
+        requestDeduplicator.executeIn(nested, child.operation, makeAuthorizedOperationInput(2))
+      )
+      await admitted.fired
+    }
+    using hooks = internalHooks.scope({ onUnwind: release.fire })
+    try {
+      const host = await awaitWithDeadline(
+        client.transaction(async (trx) => {
+          const results = await Promise.allSettled([
+            hooks.run(() =>
+              requestDeduplicator.executeIn(trx, parent.operation, makeAuthorizedOperationInput(1))
+            ),
+          ])
+          release.fire()
+          return [...results, ...(await Promise.allSettled([pending]))]
+        })
+      )
+      assert.deepEqual(host.map(readOutcomeCode), [
+        'E_UNAWAITED_NESTED_OPERATION',
+        'E_UNAWAITED_NESTED_OPERATION',
+      ])
+      assert.deepEqual(await listReceiptStates(client), [])
+      assert.equal(await countRows(client, 'notes'), 0)
+    } finally {
+      release.fire()
+    }
+  })
+
+  test('a parent that fails beside a nested-client child rolls the child back too', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    for (const sequenceNumber of [1, 2]) await addProof(client, `p${sequenceNumber}`)
+    const parent = makeNamedOperation('notes.parent')
+    const child = makeNamedOperation('notes.child')
+    const reserved = makeSignal()
+    let nestedRun: Promise<unknown> = Promise.resolve()
+    child.hooks.beforeWork = async () => {
+      reserved.fire()
+      await sleep(50)
+    }
+    parent.hooks.beforeWork = async ({ trx }) => {
+      nestedRun = trx.transaction((nested) =>
+        requestDeduplicator.executeIn(nested, child.operation, makeAuthorizedOperationInput(2))
+      )
+      const validate = async () => {
+        await reserved.fired
+        throw new Error('validation failed')
+      }
+      await Promise.all([nestedRun, validate()])
+    }
+    await awaitWithDeadline(
+      client.transaction(async (trx) => {
+        await Promise.allSettled([
+          requestDeduplicator.executeIn(trx, parent.operation, makeAuthorizedOperationInput(1)),
+        ])
+        // The host waits for the nested client to finish before it commits.
+        await Promise.allSettled([nestedRun])
+      })
+    )
+    assert.deepEqual(await listReceiptStates(client), [])
+    assert.equal(await countRows(client, 'notes'), 0)
+  })
+
+  test('a sibling on a nested client is refused while an operation is open', async ({ assert }) => {
+    const { client } = await createDatabase()
+    for (const sequenceNumber of [1, 2]) await addProof(client, `p${sequenceNumber}`)
+    const a = makeNamedOperation('notes.a')
+    const b = makeNamedOperation('notes.b')
+    const results = await awaitWithDeadline(
+      client.transaction((trx) =>
+        Promise.allSettled([
+          requestDeduplicator.executeIn(trx, a.operation, makeAuthorizedOperationInput(1)),
+          trx.transaction((nested) =>
+            requestDeduplicator.executeIn(nested, b.operation, makeAuthorizedOperationInput(2))
+          ),
+        ])
+      )
+    )
+    assert.deepEqual(results.map(readOutcomeCode), ['fulfilled', 'E_CONCURRENT_OPERATION'])
+    assert.deepEqual(await listReceiptStates(client), [['c1', 'completed']])
+    // Rolling back the refused nested client did not undo the open operation's write.
+    assert.equal(await countRows(client, 'notes'), 1)
+  })
+
+  test('an awaited child on a nested client runs as a nested operation', async ({ assert }) => {
+    const { client } = await createDatabase()
+    for (const sequenceNumber of [1, 2]) await addProof(client, `p${sequenceNumber}`)
+    const parent = makeNamedOperation('notes.parent')
+    const child = makeNamedOperation('notes.child')
+    parent.hooks.beforeWork = async ({ trx }) => {
+      await trx.transaction((nested) =>
+        requestDeduplicator.executeIn(nested, child.operation, makeAuthorizedOperationInput(2))
+      )
+    }
+    await awaitWithDeadline(
+      client.transaction((trx) =>
+        requestDeduplicator.executeIn(trx, parent.operation, makeAuthorizedOperationInput(1))
+      )
+    )
+    assert.deepEqual(await listReceiptStates(client), [
+      ['c1', 'completed'],
+      ['c2', 'completed'],
+    ])
+    assert.equal(await countRows(client, 'notes'), 2)
+  })
+})
