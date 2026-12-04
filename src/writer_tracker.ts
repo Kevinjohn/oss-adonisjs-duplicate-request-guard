@@ -17,7 +17,7 @@ interface WriterClaim {
 type WriterState = { kind: 'available' } | { kind: 'registered'; writer: LucidConnection }
 
 /** Tracks the one active Lucid writer per SQLite real path. */
-export class WriterRegistry {
+export class WriterTracker {
   #writersByDatabasePath = new Map<string, LucidConnection>()
   #claimsByWriter = new WeakMap<LucidConnection, Map<string, WriterClaim>>()
 
@@ -63,4 +63,4 @@ export class WriterRegistry {
 }
 
 /** Exported for tests only; not re-exported from the package entry. */
-export const writerRegistry = new WriterRegistry()
+export const writerTracker = new WriterTracker()
