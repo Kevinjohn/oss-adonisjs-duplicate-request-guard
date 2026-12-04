@@ -71,4 +71,4 @@ flowchart TD
     Z["Throw to #runClaimed for shared savepoint and frame cleanup"]
 ```
 
-**Code references:** [Fresh operation flow](US-GUARD-01-execute-command.md#code-flow), [host transaction flow](US-GUARD-02-compose-transaction.md#code-flow), [policy type](../src/types.ts#L48), [reservation and replay](../src/receipts.ts#L490), [receipt schema and corrective migration](US-GUARD-04-operate-receipts.md).
+**Code references:** [Fresh operation flow](US-GUARD-01-execute-command.md#code-flow), [host transaction flow](US-GUARD-02-compose-transaction.md#code-flow), [policy type](../src/types.ts#L48), [reservation and replay](../src/receipts.ts#L498), [receipt schema and corrective migration](US-GUARD-04-operate-receipts.md).

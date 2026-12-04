@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- `pruneReceipts` deletes in batches of up to 1,000 receipts, each in its own transaction, and
+  yields between batches so other writers are not locked out. A failure part-way leaves earlier
+  batches deleted; rerun it.
+
 ### Fixed
 
 - Nested Lucid transaction clients (`trx.transaction()`) now share their parent's operation stack,
