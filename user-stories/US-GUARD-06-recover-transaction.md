@@ -61,6 +61,6 @@ flowchart TD
     V -->|Lost| H
 ```
 
-**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L55), [#bindOpenTransaction and #assertLive](../src/receipts.ts#L337), [#runClaimed](../src/receipts.ts#L434), [E_TRANSACTION_LOST](../src/errors.ts#L142).
+**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L55), [#bindOpenTransaction and #assertLive](../src/receipts.ts#L337), [#runClaimed](../src/receipts.ts#L434), [E_TRANSACTION_LOST](../src/errors.ts#L140).
 
 If an early commit left a durable pending receipt, the operator investigates and may remove it through [US-GUARD-07](US-GUARD-07-recover-pending-receipt.md) before the host resumes the action.

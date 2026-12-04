@@ -132,6 +132,10 @@ export class ReceiptNotPendingException extends Exception {
  * SQLite ended the host transaction underneath its Lucid client (`INSERT OR ROLLBACK`, a busy
  * abort), in an earlier operation or a host query. Statements on that client would now autocommit,
  * so deduplicated operations refuse it: roll the transaction back and start a new one.
+ *
+ * Only an ending observed after the connection was first checked is detected: by
+ * `assertSupportedConnection`, or by the first deduplicated call. Check each connection at boot,
+ * and again after it is reopened.
  */
 export class TransactionLostException extends Exception {
   static code = 'E_TRANSACTION_LOST'

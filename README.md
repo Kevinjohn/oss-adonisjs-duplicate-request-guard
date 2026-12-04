@@ -152,6 +152,11 @@ schema needs no new migration.
   refuse a transaction client, including the one `db.connection()` returns under Lucid's global
   test transaction. In such a test, call `executeIn` inside the test's transaction, or isolate with
   `truncate()` or `migrate()`.
+- **Check connections at boot.** Lost-transaction detection (`E_TRANSACTION_LOST`) covers what
+  happens on a connection after its first check. Call
+  `requestDeduplicator.assertSupportedConnection(db.connection())` in a preload for each
+  connection, and again after reopening one. Otherwise the check runs at the first deduplicated
+  call, and a transaction SQLite ended before then is not seen.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
   once clients will no longer retry. Pruning applies to completed receipts.
 

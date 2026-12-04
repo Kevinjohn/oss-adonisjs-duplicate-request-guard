@@ -601,6 +601,11 @@ class RequestDeduplicator {
    * better-sqlite3 waits for locks synchronously, so a second in-process writer stalls the event loop
    * while the transaction holding the lock cannot commit.
    *
+   * The first call also starts lost-transaction detection for the connection, which covers only
+   * what happens after it. Call it at boot (in a preload) for each connection, and again after the
+   * connection is reopened; otherwise detection starts at the first deduplicated call, and a
+   * transaction SQLite ended before then is not seen.
+   *
    * @example
    * ```ts
    * import { requestDeduplicator } from '@kevinjohn/adonisjs-request-deduplication'

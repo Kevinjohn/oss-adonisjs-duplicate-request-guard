@@ -63,7 +63,10 @@ export class ConnectionWatcher {
   #watchesByKnexClient = new WeakMap<KnexClient, Watch>()
   #states = new WeakMap<DriverConnection, ConnectionState>()
 
-  /** Arm at boot or on first deduplicated use. */
+  /**
+   * Arm at boot or on first deduplicated use. Observes only what happens after this call, per knex
+   * client: arm again after the connection is reopened.
+   */
   watch(client: QueryClientContract | TransactionClientContract) {
     const knexClient = requireKnexClient(client)
     const existing = this.#watchesByKnexClient.get(knexClient)

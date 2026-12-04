@@ -138,6 +138,31 @@ test.group('a lost transaction is lost for every client on its connection', () =
     })
   }
 
+  // Pins the documented precondition: detection covers only what happens after the first check.
+  test('a child transaction on a connection never checked before the loss runs detached', async ({
+    assert,
+  }) => {
+    const client = await prepareLostTransactionFixture()
+    const { operation } = makeNoteOperation()
+    const trx = await client.transaction()
+    try {
+      // No check has armed the watcher, so nothing observes this.
+      await endTransaction(trx).catch(() => null)
+      // The child's savepoint opens a new SQLite transaction; its release commits it.
+      const outcome = await trx.transaction((child) =>
+        requestDeduplicator.executeIn(child, operation, makeAuthorizedOperationInput(2))
+      )
+      assert.isFalse(outcome.replayed)
+    } finally {
+      await trx.rollback().catch(() => null)
+    }
+    // Receipt and work still commit together, outside the host's transaction.
+    const receipts = await listReceipts(client)
+    assert.lengthOf(receipts, 1)
+    assert.equal(receipts[0].state, 'completed')
+    assert.equal(await countRows(client, 'notes'), 2)
+  })
+
   test('a watcher armed mid-transaction by a first operation still sees a later host query', async ({
     assert,
   }) => {
