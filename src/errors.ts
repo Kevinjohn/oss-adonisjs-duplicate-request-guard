@@ -32,7 +32,11 @@ export class DuplicateRequestInProgressException extends Exception {
 const PLAIN_JSON =
   'plain JSON data (plain objects, arrays, strings, finite numbers, booleans, null)'
 
-/** The client's payload is not plain JSON data, or its command identity is not well-formed text. */
+/**
+ * The client's payload is not plain JSON data within the size limit, or its `commandId` or
+ * `requestKey` is not well-formed text within `maxIdentityBytes`. A host-supplied `actorId`,
+ * `scopeId` or operation name that fails the same checks throws `InvalidArgumentsException` (500).
+ */
 export class InvalidCommandValueException extends Exception {
   static code = 'E_INVALID_COMMAND_VALUE'
   static status = 400

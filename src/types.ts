@@ -120,7 +120,11 @@ export interface ExecuteInput<Payload> {
 
 /** Host-selected byte limits passed separately from untrusted execution input. */
 export interface ReceiptLimits {
-  /** Per persisted identity field, including the encoded operation and actor tuple. Default 1024. */
+  /**
+   * Per persisted identity field, including the encoded operation and actor tuple. Default 1024.
+   * A client `commandId` or `requestKey` over it is `E_INVALID_COMMAND_VALUE` (400); a host
+   * `actorId`, `scopeId`, operation name or tuple over it is `InvalidArgumentsException` (500).
+   */
   maxIdentityBytes?: number
   /** Maximum UTF-8 bytes in the canonical JSON payload. Default 65536. */
   maxPayloadBytes?: number
