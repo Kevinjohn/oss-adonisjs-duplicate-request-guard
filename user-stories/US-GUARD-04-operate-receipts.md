@@ -72,7 +72,7 @@ flowchart TD
     T -->|Claim removal fails| W["Propagate filesystem error"]
     T -->|Claim removed| F["Host runs Lucid migration; existing file does not prove application"]
     G["execute, executeIn, pruneReceipts, recoverPendingReceipt or explicit host boot check"] --> H["assertSupportedConnection"]
-    H --> I["Validate dialect and pool; start ConnectionWatcher.watch; for files call WriterRegistry.register"]
+    H --> I["Validate dialect and pool; start ConnectionWatcher.watch; for files call WriterTracker.register"]
     I -->|Valid| J["Continue to the requested API"]
     J -->|Execution or receipt maintenance| V["ReceiptSchema.lockAndVerify under the writer lock"]
     V -->|Invalid| S["Throw E_RECEIPT_SCHEMA"]
@@ -81,4 +81,4 @@ flowchart TD
     I -->|Database path cannot be inspected| Q2["Filesystem error surfaces unchanged; nothing registered"]
 ```
 
-**Code references:** [Configure hook](../configure.ts), [migration](../stubs/make/migration/create_request_receipts_table.stub), [connection check](../src/receipts.ts), [receipt index verification](../src/receipt_schema.ts), [writer registry](../src/writer_registry.ts).
+**Code references:** [Configure hook](../configure.ts), [migration](../stubs/make/migration/create_request_receipts_table.stub), [connection check](../src/receipts.ts), [receipt index verification](../src/receipt_schema.ts), [writer tracker](../src/writer_tracker.ts).

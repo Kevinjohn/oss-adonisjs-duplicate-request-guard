@@ -40,9 +40,25 @@ const transitions = {
   },
 } satisfies Record<string, Partial<Record<FrameStep, FrameStep>>>
 
+type KnexTransaction = TransactionClientContract['knexClient']
+
+/**
+ * The outermost knex transaction under a Lucid client. `trx.transaction()` wraps a knex nested
+ * transaction in a new client on the same connection, so every client of one transaction shares
+ * this root and its savepoint stack.
+ */
+function findRootTransaction(trx: TransactionClientContract): KnexTransaction {
+  let root = trx.knexClient
+  while (root.parentTransaction) root = root.parentTransaction
+  return root
+}
+
 /** A claimed operation and its place on the transaction's savepoint stack. */
 export interface Frame {
+  /** The Lucid client the operation runs its statements on. */
   trx: TransactionClientContract
+  /** The outermost knex transaction, shared by every Lucid client of the same transaction. */
+  root: KnexTransaction
   phase: FramePhase
   /** Only active nested operations, so a parent can wait for them before rolling back. */
   children: Set<Frame>
@@ -56,26 +72,28 @@ export interface Frame {
 }
 
 /**
- * Tracks active operation frames per transaction and carries the current operation through its
- * authorisation callbacks and `work` via AsyncLocalStorage.
+ * Tracks active operation frames per transaction, across the transaction's nested Lucid clients,
+ * and carries the current operation through its authorisation callbacks and `work` via
+ * AsyncLocalStorage.
  */
 export class OperationFrameTracker {
   #operationFrame = new AsyncLocalStorage<Frame>()
-  /** Open operations per transaction, outermost first. */
-  #openFramesByTransaction = new WeakMap<TransactionClientContract, Frame[]>()
+  /** Open operations per root transaction, outermost first. */
+  #openFramesByTransaction = new WeakMap<KnexTransaction, Frame[]>()
 
   /**
    * Claims the transaction synchronously, before the first await. Savepoints on one connection are a
-   * stack, so an operation may start only when none is open on this trx, or when the innermost open
-   * operation is the caller itself (a nested call from its authorisation callbacks or `work`). Anything else (a
+   * stack, so an operation may start only when none is open on this transaction or any client nested
+   * in it, or when the innermost open operation is the caller itself (a nested call from its authorisation callbacks or `work`). Anything else (a
    * sibling, a call that lost its async context, a call from an operation that already returned) is
    * refused at once rather than queued, so it can neither corrupt the stack nor wait forever.
    */
   claim(trx: TransactionClientContract): Frame {
-    const stack = this.#openFramesByTransaction.get(trx) ?? []
+    const root = findRootTransaction(trx)
+    const stack = this.#openFramesByTransaction.get(root) ?? []
     const caller = this.#operationFrame.getStore()
     const innermost = stack.at(-1)
-    if (innermost !== (caller?.trx === trx ? caller : undefined)) {
+    if (innermost !== (caller?.root === root ? caller : undefined)) {
       throw new E_CONCURRENT_OPERATION()
     }
     // A child can start only while its parent's callbacks can use the open savepoint.
@@ -87,13 +105,14 @@ export class OperationFrameTracker {
     }
     const frame: Frame = {
       trx,
+      root,
       phase: { kind: 'running', step: 'admitting' },
       children: new Set(),
       parent: innermost,
     }
     innermost?.children.add(frame)
     stack.push(frame)
-    this.#openFramesByTransaction.set(trx, stack)
+    this.#openFramesByTransaction.set(root, stack)
     return frame
   }
 
@@ -119,7 +138,7 @@ export class OperationFrameTracker {
   /** Takes the frame off the stack once its run has settled. */
   release(frame: Frame) {
     // claim() created the stack, and entries are never deleted.
-    const stack = this.#openFramesByTransaction.get(frame.trx) as Frame[]
+    const stack = this.#openFramesByTransaction.get(frame.root) as Frame[]
     const index = stack.indexOf(frame)
     if (index !== -1) stack.splice(index, 1)
     frame.parent?.children.delete(frame)
@@ -132,6 +151,6 @@ export class OperationFrameTracker {
   }
 
   isInnermost(frame: Frame) {
-    return this.#openFramesByTransaction.get(frame.trx)?.at(-1) === frame
+    return this.#openFramesByTransaction.get(frame.root)?.at(-1) === frame
   }
 }

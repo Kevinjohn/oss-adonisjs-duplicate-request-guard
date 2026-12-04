@@ -14,7 +14,7 @@ Package source baseline `87c749f` (0.9.0). Tests and examples support source rec
 - The shared `requestDeduplicator` instance exposes the `execute`, `executeIn`, `assertSupportedConnection`, `pruneReceipts`, and `recoverPendingReceipt` instance methods.
 - Public exports and error symbols: [`index.ts`](../index.ts).
 - Operation/context/identity/result types: [`src/types.ts`](../src/types.ts).
-- Reservation, execution, replay, pruning and recovery: [`src/receipts.ts`](../src/receipts.ts). Open operations, lost transactions and writer ownership use [the frame tracker](../src/operation_frame_tracker.ts), [the connection watcher](../src/connection_watcher.ts) and [the writer registry](../src/writer_registry.ts).
+- Reservation, execution, replay, pruning and recovery: [`src/receipts.ts`](../src/receipts.ts). Open operations, lost transactions and writer ownership use [the frame tracker](../src/operation_frame_tracker.ts), [the connection watcher](../src/connection_watcher.ts) and [the writer tracker](../src/writer_tracker.ts).
 - Migration setup: [`configure.ts`](../configure.ts), [`stubs/make/migration/create_request_receipts_table.stub`](../stubs/make/migration/create_request_receipts_table.stub).
 - Detailed contracts and host integration examples: [README](../README.md). There is no user-facing guide or built-in route.
 - Test evidence: [`tests/execute.spec.ts`](../tests/execute.spec.ts), [`tests/rollback.spec.ts`](../tests/rollback.spec.ts), [`tests/nesting.spec.ts`](../tests/nesting.spec.ts), [`tests/connections.spec.ts`](../tests/connections.spec.ts), [`tests/prune.spec.ts`](../tests/prune.spec.ts), [`tests/recover_pending_receipt.spec.ts`](../tests/recover_pending_receipt.spec.ts).

@@ -2,7 +2,9 @@ import { InvalidArgumentsException, RuntimeException } from '@adonisjs/core/exce
 import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
 import type { QueryClientContract, TransactionClientContract } from '@adonisjs/lucid/types/database'
+import type { DatabaseQueryBuilderContract } from '@adonisjs/lucid/types/querybuilder'
 import { parseFrozenJson, serializeCanonicalJson } from './canonical_json.ts'
 import {
   ConnectionWatcher,
@@ -37,14 +39,20 @@ import type {
   ReceiptLimits,
   ReceiptState,
 } from './types.ts'
-import { writerRegistry, type LucidConnection } from './writer_registry.ts'
+import { writerTracker, type LucidConnection } from './writer_tracker.ts'
 
-export { internalHooks, writerRegistry }
+export { internalHooks, writerTracker }
 
 export { RECEIPTS_TABLE } from './receipt_schema.ts'
 
 /** The only dialect the package is tested on. Others are refused. */
 const SUPPORTED_DIALECT = 'better-sqlite3'
+
+/** Receipts deleted per pruning transaction, so one statement never holds the writer lock for long. */
+const PRUNE_BATCH_SIZE = 1000
+
+/** A timer pause between pruning batches. Passes otherwise settle on microtasks alone. */
+const PRUNE_PAUSE_MS = 10
 
 const DEFAULT_LIMITS = {
   maxIdentityBytes: 1024,
@@ -450,8 +458,8 @@ class RequestDeduplicator {
       trx,
     })
 
-    // A raw savepoint on the caller's transaction, not a knex child transaction: knex would make
-    // every other use of `trx` (a nested executeIn, trx.transaction()) wait for the child, forever.
+    // A raw savepoint, not a knex child transaction: knex starts a child of `trx` only after its
+    // previous child settles, so a nested executeIn or `trx.transaction()` in `work` would hang.
     const savepoint = `drg_${randomUUID().replaceAll('-', '')}`
     this.#assertLive(frame)
     await trx.rawQuery(`SAVEPOINT ${savepoint}`)
@@ -640,7 +648,7 @@ class RequestDeduplicator {
     // Query and transaction clients share the dialect, which holds the query client and its connection.
     const connection = (client.dialect as unknown as { client: { connection: LucidConnection } })
       .client.connection
-    writerRegistry.register(file, connection)
+    writerTracker.register(file, connection)
   }
 
   /**
@@ -723,9 +731,12 @@ class RequestDeduplicator {
   }
 
   /**
-   * Owns its transaction. Deletes completed receipts last updated strictly before `olderThan`.
-   * The same identity can run again after pruning, so keep receipts for at least as long as clients
-   * may retry.
+   * Deletes completed receipts last updated strictly before `olderThan` and returns how many it
+   * deleted. Owns its transactions: it deletes in batches of up to 1,000 receipts, each in its own
+   * transaction, and pauses between batches so other writers can take the SQLite lock. When a
+   * later batch fails, earlier batches stay deleted; every deleted receipt was eligible, so call it
+   * again to delete the rest. The same identity can run again after pruning, so keep receipts for
+   * at least as long as clients may retry.
    *
    * It refuses any transaction client, including the one `db.connection()` returns under Lucid's
    * global test transaction. Isolate tests that call it with `truncate()` or `migrate()` instead.
@@ -748,15 +759,34 @@ class RequestDeduplicator {
     this.assertSupportedConnection(client)
     // Throws for an invalid Date, before any query.
     const cutoff = options.olderThan.toISOString()
-    return this.#withLockedReceipts(client, async (trx) => {
-      const query = trx.from(QUALIFIED_RECEIPTS_TABLE).where('state', 'completed')
+    const selectEligible = (query: DatabaseQueryBuilderContract) => {
+      void query.where('state', 'completed')
       // Stored timestamps have four-digit years. A year above 9999 is written "+YYYYYY", which sorts
       // before them as text, yet every stored receipt is older. (A year before 0 sorts first and
       // deletes nothing, which is also right.)
       if (!cutoff.startsWith('+')) void query.where('updated_at', '<', cutoff)
-      const deleted = await query.delete()
-      return Number(deleted)
-    })
+      return query
+    }
+    let total = 0
+    for (;;) {
+      const deleted = await this.#withLockedReceipts(client, async (trx) => {
+        // The schema check does not require a unique id, so the outer delete repeats the filter.
+        // SQLite allows a NULL id under a text primary key, and `IN` never matches NULL, so the
+        // delete takes NULL-id rows directly. Otherwise each one would shorten a full batch and end
+        // the run with eligible rows left.
+        const batch = selectEligible(trx.from(QUALIFIED_RECEIPTS_TABLE).select('id')).limit(
+          PRUNE_BATCH_SIZE
+        )
+        return Number(
+          await selectEligible(trx.from(QUALIFIED_RECEIPTS_TABLE))
+            .where((query) => void query.whereIn('id', batch).orWhereNull('id'))
+            .delete()
+        )
+      })
+      total += deleted
+      if (deleted < PRUNE_BATCH_SIZE) return total
+      await pause(PRUNE_PAUSE_MS)
+    }
   }
 
   /**

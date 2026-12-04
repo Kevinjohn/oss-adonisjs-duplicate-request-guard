@@ -142,8 +142,10 @@ schema needs no new migration.
   writer lock and schema checks, or opening the savepoint can fail before the access callback.
   Host queries issued after the savepoint opens and before it is released participate in that
   savepoint. If the operation fails, the guard attempts savepoint cleanup, which can itself fail.
-  Concurrent siblings on one `trx` fail fast with `E_CONCURRENT_OPERATION`. Await nested calls
-  inside their parent callback too.
+  Concurrent siblings on one transaction or its nested clients (`trx.transaction()`) fail fast with
+  `E_CONCURRENT_OPERATION`. Opening `trx.transaction()` is itself a query on `trx`: when it is
+  refused, rolling that client back can undo the open operation's later writes, so await the
+  operation first. Await nested calls inside their parent callback too.
 - **Finish the host transaction.** An `executeIn` result is provisional. The host decides whether
   to commit the receipt and surrounding writes together or roll them back. If the operation
   rejects, the host decides whether to continue and commit a still-usable transaction or roll
@@ -158,7 +160,9 @@ schema needs no new migration.
   connection, and again after reopening one. Otherwise the check runs at the first deduplicated
   call, and a transaction SQLite ended before then is not seen.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
-  once clients will no longer retry. Pruning applies to completed receipts.
+  once clients will no longer retry. Pruning applies to completed receipts. It deletes in batches
+  of up to 1,000 receipts, each in its own transaction, and pauses between batches so other
+  writers are not locked out. If a batch fails, earlier batches stay deleted; run it again.
 
 ### Recover an orphaned pending receipt
 
