@@ -149,7 +149,9 @@ schema needs no new migration.
   rejects, the host decides whether to continue and commit a still-usable transaction or roll
   back. Stop querying if the transaction has ended.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
-  once clients will no longer retry. Pruning applies to completed receipts.
+  once clients will no longer retry. Pruning applies to completed receipts. It deletes in batches
+  of up to 1,000 receipts, each in its own transaction, and pauses between batches so other
+  writers are not locked out. If a batch fails, earlier batches stay deleted; run it again.
 
 ### Recover an orphaned pending receipt
 

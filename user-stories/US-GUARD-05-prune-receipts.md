@@ -6,7 +6,7 @@ As an application operator, I want to prune completed receipts only after client
 **Access:** Host scheduler/operator with a supported better-sqlite3 connection and authority to choose retention.
 **Entry:** `requestDeduplicator.pruneReceipts(client, { olderThan })`; no package scheduler or Ace pruning command is provided.
 **Documentation:** [Pruning contract](../README.md#contracts).
-**Source:** [pruneReceipts](../src/receipts.ts#L729).
+**Source:** [pruneReceipts](../src/receipts.ts#L740).
 **Coverage:** [Prune tests](../tests/prune.spec.ts).
 
 ## Acceptance criteria
@@ -14,8 +14,9 @@ As an application operator, I want to prune completed receipts only after client
 - `olderThan` is a required JavaScript `Date` supplied by the host. No retention default exists; choose it based on the maximum client retry horizon.
 - Only completed receipts last updated strictly before the cutoff are deleted. Retention starts at completion. For a UTC year above 9999, all completed receipts qualify. A cutoff before year zero removes none. See the [retention and cutoff boundary tests](../tests/identity.spec.ts#L310-L373). Pending and equal-cutoff rows remain. A confirmed orphan has a [separate targeted recovery action](US-GUARD-07-recover-pending-receipt.md).
 - The caller supplies a supported connection client. A transaction client is rejected before deletion.
-- Pruning owns the transaction, takes the receipt writer lock, verifies the receipt schema and checks that the transaction is still open before and after deleting. It does not promote schema verification into the committed-schema cache.
-- The method returns the deleted-row count after commit. A later call using a deleted identity executes fresh and can apply the operation again.
+- Pruning deletes in batches of up to 1,000 receipts. Each batch owns its transaction, takes the receipt writer lock, verifies the receipt schema and checks that the transaction is still open before and after deleting. A short timer pause between batches lets other work and other writers take the lock. It does not promote schema verification into the committed-schema cache.
+- The method returns the total deleted-row count after the last batch commits. A later call using a deleted identity executes fresh and can apply the operation again.
+- A failure in a later batch rejects the call and leaves earlier batches deleted. Those receipts were eligible for the same cutoff, so calling again deletes the remainder.
 - Invalid dates, incompatible schemas, lost transactions and database errors reject the call. The host owns the schedule and retention cutoff.
 
 ## User flow
@@ -24,7 +25,7 @@ As an application operator, I want to prune completed receipts only after client
 flowchart TD
     A["Operator selects cutoff beyond client retry horizon"] --> B["Scheduled host calls pruneReceipts"]
     B --> C{"Pruning commits?"}
-    C -->|No| D["Observe failure and correct before retry"]
+    C -->|No| D["Observe failure, correct, and run again for the remaining receipts"]
     C -->|Yes| E["Receive removed-row count"]
     E --> F["Deleted receipt identities may execute fresh later"]
 ```
@@ -46,9 +47,11 @@ flowchart TD
     V -->|Yes| P["Filter completed rows only"]
     V -->|No| D["Filter completed rows with updated_at strictly before cutoff"]
     P --> E
-    D --> E["Delete matching receipts"]
-    E --> F["Check the transaction and commit"]
-    F -->|Success| N["Return the deleted-row count"]
+    D --> E["Delete up to 1,000 matching receipts"]
+    E --> F["Check the transaction and commit the batch"]
+    F -->|"Batch full"| W["Pause, then start the next batch"]
+    W --> T
+    F -->|"Batch not full"| N["Return the total deleted-row count"]
     T -->|Opening transaction fails| X2["Propagate transaction startup error"]
     T -->|Binding fails| R
     L -->|Error| R["Reject after Lucid attempts rollback"]
@@ -57,4 +60,4 @@ flowchart TD
     F -->|Error| R
 ```
 
-**Code references:** [pruneReceipts](../src/receipts.ts#L729), [PruneOptions](../src/types.ts#L145), [pruning tests](../tests/prune.spec.ts).
+**Code references:** [pruneReceipts](../src/receipts.ts#L740), [PruneOptions](../src/types.ts#L145), [pruning tests](../tests/prune.spec.ts).
