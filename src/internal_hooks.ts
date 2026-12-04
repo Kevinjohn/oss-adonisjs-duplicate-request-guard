@@ -28,7 +28,8 @@ export class InternalHooks {
 
   #emit(event: keyof Hooks) {
     const state = this.#state.getStore()?.current
-    if (state?.kind === 'active') state.hooks[event]?.()
+    if (state?.kind !== 'active') return
+    state.hooks[event]?.()
   }
 
   /** Runs when an operation starts to complete or replay. */

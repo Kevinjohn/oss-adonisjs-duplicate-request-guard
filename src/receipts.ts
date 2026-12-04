@@ -37,9 +37,9 @@ import type {
   ReceiptLimits,
   ReceiptState,
 } from './types.ts'
-import { writerRegistry, type LucidConnection } from './writer_registry.ts'
+import { writerTracker, type LucidConnection } from './writer_tracker.ts'
 
-export { internalHooks, writerRegistry }
+export { internalHooks, writerTracker }
 
 export { RECEIPTS_TABLE } from './receipt_schema.ts'
 
@@ -635,7 +635,7 @@ class RequestDeduplicator {
     // Query and transaction clients share the dialect, which holds the query client and its connection.
     const connection = (client.dialect as unknown as { client: { connection: LucidConnection } })
       .client.connection
-    writerRegistry.register(file, connection)
+    writerTracker.register(file, connection)
   }
 
   /**
