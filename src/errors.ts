@@ -53,9 +53,9 @@ export class InvalidCommandResultException extends Exception {
 }
 
 /**
- * Another operation is open on the transaction and the caller is not inside it: a sibling (for
- * example `Promise.all` on one trx), a call that lost its async context, or a call from an
- * operation that already returned. Await each `executeIn` before starting the next one on the same trx.
+ * Another operation is open on the transaction or a client nested in it, and the caller is not
+ * inside it: a sibling (for example `Promise.all` on one trx), a call that lost its async context,
+ * or a call from an operation that already returned. Await each `executeIn` before the next.
  */
 export class ConcurrentOperationException extends Exception {
   static code = 'E_CONCURRENT_OPERATION'
