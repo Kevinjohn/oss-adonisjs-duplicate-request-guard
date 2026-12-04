@@ -16,8 +16,11 @@ export class DuplicateRequestConflictException extends Exception {
 
 /**
  * The receipt is still pending. The fresh path runs under a savepoint that is rolled back on any
- * failure, so a pending row is never committed; this is reachable only by re-entering the same
- * operation (same identity and payload) from inside its own `work` or authorisation callbacks.
+ * failure, so this is reached in two ways: by re-entering the same operation (same identity and
+ * payload) from inside its own `work` or authorisation callbacks, or by a pending receipt that a
+ * host commit kept, for example a host that committed its transaction before the operation
+ * finished. Such an orphaned receipt answers 409 until `requestDeduplicator.recoverPendingReceipt`
+ * removes it.
  */
 export class DuplicateRequestInProgressException extends Exception {
   static code = 'E_DUPLICATE_REQUEST_IN_PROGRESS'
