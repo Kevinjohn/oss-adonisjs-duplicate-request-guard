@@ -51,10 +51,9 @@ export class WriterTracker {
     // Lucid emits the same disconnect event for a read pool and clears its connection listeners.
     // The write pool reports its own destruction and removes its listeners afterwards.
     pool.on('poolDestroySuccess', () => {
-      if (this.#writersByDatabasePath.get(file) === connection && claims.get(file) === claim) {
-        this.#writersByDatabasePath.delete(file)
-        claims.delete(file)
-      }
+      if (this.#writersByDatabasePath.get(file) !== connection || claims.get(file) !== claim) return
+      this.#writersByDatabasePath.delete(file)
+      claims.delete(file)
     })
     claims.set(file, claim)
     this.#claimsByWriter.set(connection, claims)
