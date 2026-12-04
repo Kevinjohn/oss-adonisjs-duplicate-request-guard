@@ -756,11 +756,16 @@ class RequestDeduplicator {
     for (;;) {
       const deleted = await this.#withLockedReceipts(client, async (trx) => {
         // The schema check does not require a unique id, so the outer delete repeats the filter.
+        // SQLite allows a NULL id under a text primary key, and `IN` never matches NULL, so the
+        // delete takes NULL-id rows directly. Otherwise each one would shorten a full batch and end
+        // the run with eligible rows left.
         const batch = selectEligible(trx.from(QUALIFIED_RECEIPTS_TABLE).select('id')).limit(
           PRUNE_BATCH_SIZE
         )
         return Number(
-          await selectEligible(trx.from(QUALIFIED_RECEIPTS_TABLE)).whereIn('id', batch).delete()
+          await selectEligible(trx.from(QUALIFIED_RECEIPTS_TABLE))
+            .where((query) => void query.whereIn('id', batch).orWhereNull('id'))
+            .delete()
         )
       })
       total += deleted

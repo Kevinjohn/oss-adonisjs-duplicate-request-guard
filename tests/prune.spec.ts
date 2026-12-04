@@ -250,6 +250,32 @@ test.group('pruneReceipts', () => {
     )
   })
 
+  test('a completed receipt with a NULL id neither stops pruning early nor survives it', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    // SQLite accepts NULL in a text primary key, so a host-written row can carry one.
+    await client.table(RECEIPTS_TABLE).insert({
+      id: null,
+      scope_id: 's1',
+      command_id: 'unnamed',
+      operation: 'x',
+      request_key: 'unnamed',
+      payload_hash: 'x',
+      state: 'completed',
+      result: 'null',
+      created_at: '2020-01-01T00:00:00.000Z',
+      updated_at: '2020-01-01T00:00:00.000Z',
+    })
+    await seedExpiredReceipts(client, 1500)
+
+    assert.equal(
+      await requestDeduplicator.pruneReceipts(client, { olderThan: new Date('2100-01-01') }),
+      1501
+    )
+    assert.lengthOf(await listReceipts(client), 0)
+  })
+
   test('rejects a caller-owned transaction and leaves its receipts untouched', async ({
     assert,
   }) => {
