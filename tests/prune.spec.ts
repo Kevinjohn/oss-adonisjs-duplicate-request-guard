@@ -28,6 +28,44 @@ const runAll = (client: Client, operation: NoteOperation) =>
     )
   )
 
+/** Inserts `count` completed receipts last updated in 2020, in one statement. */
+async function seedExpiredReceipts(client: Client, count: number, prefix = 'old') {
+  await client.rawQuery(
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+     INSERT INTO ${RECEIPTS_TABLE} (id, scope_id, command_id, operation, request_key,
+       payload_hash, state, result, created_at, updated_at)
+     SELECT ? || i, 's1', ? || i, 'x', ? || i, 'x', 'completed', 'null',
+       '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z'
+     FROM n`,
+    [count, prefix, prefix, prefix]
+  )
+}
+
+/** Records each DELETE and COMMIT the connection sends, with the setImmediate turns before it. */
+function recordStatements(client: Client) {
+  let turns = 0
+  let ticking = true
+  const tick = () => {
+    turns++
+    if (ticking) setImmediate(tick)
+  }
+  setImmediate(tick)
+  const statements: { sql: string; turns: number }[] = []
+  const knex = client.getWriteClient()
+  const listener = ({ sql }: { sql: string }) => {
+    if (!/^(delete|commit)/i.test(sql)) return
+    statements.push({ sql: sql.split(' ')[0], turns })
+  }
+  knex.on('query', listener)
+  return {
+    statements,
+    stop() {
+      ticking = false
+      knex.off('query', listener)
+    },
+  }
+}
+
 function seedCompletedReceipt(client: Client) {
   const operation: Operation<unknown, undefined, null> = {
     name: 'notes.prune',
@@ -91,6 +129,151 @@ test.group('pruneReceipts', () => {
       authorization: { proofToken: 'p3' },
     })
     assert.isFalse(rerun.replayed)
+  })
+
+  test('deletes in batches of 1,000, each committed, yielding between batches', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    await client.table(RECEIPTS_TABLE).multiInsert([
+      {
+        id: 'held',
+        scope_id: 's1',
+        command_id: 'held',
+        operation: 'x',
+        request_key: 'held',
+        payload_hash: 'x',
+        state: 'pending',
+        result: null,
+        created_at: '2020-01-01T00:00:00.000Z',
+        updated_at: '2020-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'fresh',
+        scope_id: 's1',
+        command_id: 'fresh',
+        operation: 'x',
+        request_key: 'fresh',
+        payload_hash: 'x',
+        state: 'completed',
+        result: 'null',
+        created_at: '2024-06-01T00:00:00.000Z',
+        updated_at: '2024-06-01T00:00:00.000Z',
+      },
+    ])
+    await seedExpiredReceipts(client, 2500)
+    const recorder = recordStatements(client)
+    let deleted: number
+    try {
+      deleted = await requestDeduplicator.pruneReceipts(client, {
+        olderThan: new Date('2024-01-01T00:00:00Z'),
+      })
+    } finally {
+      recorder.stop()
+    }
+
+    assert.equal(deleted, 2500)
+    const { statements } = recorder
+    assert.deepEqual(
+      statements.map(({ sql }) => sql.toUpperCase()),
+      ['DELETE', 'COMMIT;', 'DELETE', 'COMMIT;', 'DELETE', 'COMMIT;']
+    )
+    // The event loop turned between batches, so other work and other writers got in.
+    assert.isAbove(statements[2].turns, statements[1].turns)
+    const left = await listReceipts(client)
+    assert.sameMembers(
+      left.map((row) => row.id),
+      ['held', 'fresh']
+    )
+  })
+
+  test('a failed batch leaves earlier batches deleted and a rerun deletes the rest', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    await seedExpiredReceipts(client, 1500)
+    const lockAndVerify = ReceiptSchema.prototype.lockAndVerify
+    let passes = 0
+    ReceiptSchema.prototype.lockAndVerify = async function (trx, connection) {
+      if (++passes === 2) throw new Error('second batch failed')
+      return lockAndVerify.call(this, trx, connection)
+    }
+    const everything = { olderThan: new Date('2100-01-01T00:00:00Z') }
+    try {
+      await assert.rejects(
+        () => requestDeduplicator.pruneReceipts(client, everything),
+        'second batch failed'
+      )
+    } finally {
+      ReceiptSchema.prototype.lockAndVerify = lockAndVerify
+    }
+    assert.lengthOf(await listReceipts(client), 500)
+    assert.equal(await requestDeduplicator.pruneReceipts(client, everything), 500)
+    assert.lengthOf(await listReceipts(client), 0)
+  })
+
+  test('keeps a pending receipt that shares its id with an expired completed one', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    // A table without the primary key on id still passes schema verification.
+    await client.rawQuery('CREATE TABLE legacy_receipts AS SELECT * FROM request_receipts')
+    await client.schema.dropTable(RECEIPTS_TABLE)
+    await client.schema.renameTable('legacy_receipts', RECEIPTS_TABLE)
+    await client.rawQuery(
+      'CREATE UNIQUE INDEX legacy_command ON request_receipts (operation, command_id)'
+    )
+    await client.rawQuery(
+      'CREATE UNIQUE INDEX legacy_request ON request_receipts (operation, request_key)'
+    )
+    const row = {
+      id: 'shared',
+      scope_id: 's1',
+      operation: 'x',
+      payload_hash: 'x',
+      created_at: '2020-01-01T00:00:00.000Z',
+      updated_at: '2020-01-01T00:00:00.000Z',
+    }
+    await client.table(RECEIPTS_TABLE).multiInsert([
+      { ...row, command_id: 'done', request_key: 'done', state: 'completed', result: 'null' },
+      { ...row, command_id: 'held', request_key: 'held', state: 'pending', result: null },
+    ])
+
+    assert.equal(
+      await requestDeduplicator.pruneReceipts(client, { olderThan: new Date('2100-01-01') }),
+      1
+    )
+    const left = await listReceipts(client)
+    assert.deepEqual(
+      left.map((receipt) => receipt.command_id),
+      ['held']
+    )
+  })
+
+  test('a completed receipt with a NULL id neither stops pruning early nor survives it', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    // SQLite accepts NULL in a text primary key, so a host-written row can carry one.
+    await client.table(RECEIPTS_TABLE).insert({
+      id: null,
+      scope_id: 's1',
+      command_id: 'unnamed',
+      operation: 'x',
+      request_key: 'unnamed',
+      payload_hash: 'x',
+      state: 'completed',
+      result: 'null',
+      created_at: '2020-01-01T00:00:00.000Z',
+      updated_at: '2020-01-01T00:00:00.000Z',
+    })
+    await seedExpiredReceipts(client, 1500)
+
+    assert.equal(
+      await requestDeduplicator.pruneReceipts(client, { olderThan: new Date('2100-01-01') }),
+      1501
+    )
+    assert.lengthOf(await listReceipts(client), 0)
   })
 
   test('rejects a caller-owned transaction and leaves its receipts untouched', async ({

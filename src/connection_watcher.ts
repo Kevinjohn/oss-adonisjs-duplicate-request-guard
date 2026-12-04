@@ -63,7 +63,10 @@ export class ConnectionWatcher {
   #watchesByKnexClient = new WeakMap<KnexClient, Watch>()
   #states = new WeakMap<DriverConnection, ConnectionState>()
 
-  /** Arm at boot or on first deduplicated use. */
+  /**
+   * Arm at boot or on first deduplicated use. Observes only what happens after this call, per knex
+   * client: arm again after the connection is reopened.
+   */
   watch(client: QueryClientContract | TransactionClientContract) {
     const knexClient = requireKnexClient(client)
     const existing = this.#watchesByKnexClient.get(knexClient)
@@ -92,13 +95,11 @@ export class ConnectionWatcher {
     })
     const observeTransaction = (connection: DriverConnection, ownerCompletionFailed = false) => {
       const state = this.#states.get(connection)
-      if (
-        state?.kind === 'in_transaction' &&
-        (ownerCompletionFailed ||
-          (state.completion === 'none' && connection.inTransaction === false))
-      ) {
-        this.#states.set(connection, { kind: 'lost' })
-      }
+      if (state?.kind !== 'in_transaction') return
+      const ended =
+        ownerCompletionFailed || (state.completion === 'none' && connection.inTransaction === false)
+      if (!ended) return
+      this.#states.set(connection, { kind: 'lost' })
     }
     knexClient.on('query', (query) => {
       const connection = watch.connection
@@ -112,10 +113,12 @@ export class ConnectionWatcher {
     })
 
     knexClient.on('query-error', (_error, query) => {
-      if (watch.connection) observeTransaction(watch.connection, ownerCompletion(query) !== 'none')
+      if (!watch.connection) return
+      observeTransaction(watch.connection, ownerCompletion(query) !== 'none')
     })
     knexClient.on('query-response', () => {
-      if (watch.connection) observeTransaction(watch.connection)
+      if (!watch.connection) return
+      observeTransaction(watch.connection)
     })
     return watch
   }

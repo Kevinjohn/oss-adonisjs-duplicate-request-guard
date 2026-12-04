@@ -9,6 +9,20 @@
   `InvalidArgumentsException` (500) instead of `E_INVALID_COMMAND_VALUE` (400). Client
   `commandId`, `requestKey` and payload errors are unchanged.
 
+### Changed
+
+- Refusals from `execute`, `pruneReceipts` and `recoverPendingReceipt` inside a transaction
+  mention Lucid's global test transaction.
+- `pruneReceipts` deletes in batches of up to 1,000 receipts, each in its own transaction, and
+  yields between batches so other writers are not locked out. A failure part-way leaves earlier
+  batches deleted; rerun it.
+
+### Fixed
+
+- Nested Lucid transaction clients (`trx.transaction()`) now share their parent's operation stack,
+  so an unawaited or concurrent `executeIn` on one fails with `E_UNAWAITED_NESTED_OPERATION` or
+  `E_CONCURRENT_OPERATION` instead of committing work without a receipt.
+
 ## 0.9.0 - 2026-12-02
 
 - Add `requestDeduplicator.recoverPendingReceipt` to remove one confirmed orphaned pending

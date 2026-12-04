@@ -49,6 +49,33 @@ test.group('transaction owners', () => {
     assert.equal(calls.access, 0)
   })
 
+  test("managed methods name Lucid's global test transaction when they refuse it", async ({
+    assert,
+  }) => {
+    const { db } = await createDatabase()
+    const { operation, calls } = makeNoteOperation()
+    await db.beginGlobalTransaction()
+    try {
+      // Under a global transaction, db.connection() returns the transaction client.
+      const client = db.connection()
+      assert.isTrue(client.isTransaction)
+      const refusals = [
+        () => requestDeduplicator.execute(client, operation, makeOperationInput(1)),
+        () => requestDeduplicator.pruneReceipts(client, { olderThan: new Date() }),
+        () =>
+          requestDeduplicator.recoverPendingReceipt(client, 'c0d0a4af-6515-49ac-8bd6-a9d31524658b'),
+      ]
+      for (const refuse of refusals) {
+        const error = await refuse().catch((caught: unknown) => caught)
+        assert.instanceOf(error, InvalidArgumentsException)
+        assert.match((error as Error).message, /global test transaction/)
+      }
+    } finally {
+      await db.rollbackGlobalTransaction()
+    }
+    assert.deepInclude(calls, { parse: 0, access: 0, work: 0 })
+  })
+
   test('an owner that reruns the callback starts clean: no pending row survives', async ({
     assert,
   }) => {

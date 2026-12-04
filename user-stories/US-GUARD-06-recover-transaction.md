@@ -6,7 +6,7 @@ As the host transaction owner, I want to recognise when SQLite has ended my tran
 **Access:** Host application using a supported Lucid connection.
 **Entry:** A failed deduplicated call, or a subsequent `requestDeduplicator.executeIn(trx, operation, input)` on the affected client.
 **Documentation:** [Transaction contracts](../README.md#contracts)
-**Source:** [Connection watcher](../src/connection_watcher.ts), [transaction admission](../src/receipts.ts#L357)
+**Source:** [Connection watcher](../src/connection_watcher.ts), [transaction admission](../src/receipts.ts#L365)
 **Coverage:** [Transaction loss and recovery](../tests/lost_transaction.spec.ts)
 
 ## Acceptance criteria
@@ -61,6 +61,6 @@ flowchart TD
     V -->|Lost| H
 ```
 
-**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L55), [#bindOpenTransaction and #assertLive](../src/receipts.ts#L357), [#runClaimed](../src/receipts.ts#L454), [E_TRANSACTION_LOST](../src/errors.ts#L140).
+**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L70), [#bindOpenTransaction and #assertLive](../src/receipts.ts#L365), [#runClaimed](../src/receipts.ts#L462), [E_TRANSACTION_LOST](../src/errors.ts#L147).
 
 If an early commit left a durable pending receipt, the operator investigates and may remove it through [US-GUARD-07](US-GUARD-07-recover-pending-receipt.md) before the host resumes the action.
