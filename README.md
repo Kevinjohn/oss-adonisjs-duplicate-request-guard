@@ -150,6 +150,15 @@ schema needs no new migration.
   to commit the receipt and surrounding writes together or roll them back. If the operation
   rejects, the host decides whether to continue and commit a still-usable transaction or roll
   back. Stop querying if the transaction has ended.
+- **Managed methods own their transactions.** `execute`, `pruneReceipts` and `recoverPendingReceipt`
+  refuse a transaction client, including the one `db.connection()` returns under Lucid's global
+  test transaction. In such a test, call `executeIn` inside the test's transaction, or isolate with
+  `truncate()` or `migrate()`.
+- **Check connections at boot.** Lost-transaction detection (`E_TRANSACTION_LOST`) covers what
+  happens on a connection after its first check. Call
+  `requestDeduplicator.assertSupportedConnection(db.connection())` in a preload for each
+  connection, and again after reopening one. Otherwise the check runs at the first deduplicated
+  call, and a transaction SQLite ended before then is not seen.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
   once clients will no longer retry. Pruning applies to completed receipts. It deletes in batches
   of up to 1,000 receipts, each in its own transaction, and pauses between batches so other
