@@ -150,7 +150,7 @@ schema needs no new migration.
   to commit the receipt and surrounding writes together or roll them back. If the operation
   rejects, the host decides whether to continue and commit a still-usable transaction or roll
   back. Stop querying if the transaction has ended.
-- **Managed methods own their transaction.** `execute`, `pruneReceipts` and `recoverPendingReceipt`
+- **Managed methods own their transactions.** `execute`, `pruneReceipts` and `recoverPendingReceipt`
   refuse a transaction client, including the one `db.connection()` returns under Lucid's global
   test transaction. In such a test, call `executeIn` inside the test's transaction, or isolate with
   `truncate()` or `migrate()`.

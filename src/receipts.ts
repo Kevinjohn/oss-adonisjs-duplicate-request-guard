@@ -753,7 +753,7 @@ class RequestDeduplicator {
   async pruneReceipts(client: QueryClientContract, options: PruneOptions): Promise<number> {
     if (client.isTransaction) {
       throw new InvalidArgumentsException(
-        "pruneReceipts owns its transaction and cannot run inside a host transaction, including Lucid's global test transaction"
+        "pruneReceipts owns its transactions and cannot run inside a host transaction, including Lucid's global test transaction"
       )
     }
     this.assertSupportedConnection(client)
