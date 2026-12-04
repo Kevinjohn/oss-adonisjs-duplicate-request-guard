@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- Refusals from `execute`, `pruneReceipts` and `recoverPendingReceipt` inside a transaction
+  mention Lucid's global test transaction.
+
 ## 0.9.0 - 2026-12-02
 
 - Add `requestDeduplicator.recoverPendingReceipt` to remove one confirmed orphaned pending

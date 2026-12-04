@@ -681,6 +681,11 @@ class RequestDeduplicator {
    * inside another transaction owner, and do not wrap it in a retrier. The replay policy,
    * identity and payload limits are checked before opening the transaction.
    *
+   * It refuses any transaction client, including the one `db.connection()` returns under Lucid's
+   * global test transaction (`testUtils.db().wrapInGlobalTransaction()`). In such a test, call
+   * `executeIn` inside the transaction the test owns, or isolate with `truncate()` or `migrate()`
+   * to exercise `execute` itself.
+   *
    * @example
    * ```ts
    * const outcome = await requestDeduplicator.execute(db.connection(), createNote, input, {
@@ -696,7 +701,7 @@ class RequestDeduplicator {
   ): Promise<Outcome<Result>> {
     if (client.isTransaction) {
       throw new InvalidArgumentsException(
-        'execute owns its transaction; inside a host transaction use executeIn'
+        "execute owns its transaction; inside a host transaction, including Lucid's global test transaction, use executeIn"
       )
     }
     this.assertSupportedConnection(client)
@@ -717,6 +722,9 @@ class RequestDeduplicator {
    * The same identity can run again after pruning, so keep receipts for at least as long as clients
    * may retry.
    *
+   * It refuses any transaction client, including the one `db.connection()` returns under Lucid's
+   * global test transaction. Isolate tests that call it with `truncate()` or `migrate()` instead.
+   *
    * @example
    * ```ts
    * import { requestDeduplicator } from '@kevinjohn/adonisjs-request-deduplication'
@@ -728,7 +736,9 @@ class RequestDeduplicator {
    */
   async pruneReceipts(client: QueryClientContract, options: PruneOptions): Promise<number> {
     if (client.isTransaction) {
-      throw new InvalidArgumentsException('pruneReceipts owns its transaction')
+      throw new InvalidArgumentsException(
+        "pruneReceipts owns its transaction and cannot run inside a host transaction, including Lucid's global test transaction"
+      )
     }
     this.assertSupportedConnection(client)
     // Throws for an invalid Date, before any query.
@@ -751,6 +761,9 @@ class RequestDeduplicator {
    * Before calling, quiesce the affected operation and verify that running it again is safe.
    * A pending receipt can survive an early host commit alongside application writes.
    *
+   * It refuses any transaction client, including the one `db.connection()` returns under Lucid's
+   * global test transaction. Isolate tests that call it with `truncate()` or `migrate()` instead.
+   *
    * @example
    * ```ts
    * import { requestDeduplicator } from '@kevinjohn/adonisjs-request-deduplication'
@@ -762,7 +775,9 @@ class RequestDeduplicator {
    */
   async recoverPendingReceipt(client: QueryClientContract, receiptId: string): Promise<boolean> {
     if (client.isTransaction) {
-      throw new InvalidArgumentsException('recoverPendingReceipt owns its transaction')
+      throw new InvalidArgumentsException(
+        "recoverPendingReceipt owns its transaction and cannot run inside a host transaction, including Lucid's global test transaction"
+      )
     }
     this.assertSupportedConnection(client)
     return this.#withLockedReceipts(client, async (trx) => {
