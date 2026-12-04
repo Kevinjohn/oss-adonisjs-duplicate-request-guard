@@ -969,6 +969,8 @@ test.group('nested Lucid clients share their parent transaction', () => {
     )
     assert.deepEqual(results.map(readOutcomeCode), ['fulfilled', 'E_CONCURRENT_OPERATION'])
     assert.deepEqual(await listReceiptStates(client), [['c1', 'completed']])
+    // Rolling back the refused nested client did not undo the open operation's write.
+    assert.equal(await countRows(client, 'notes'), 1)
   })
 
   test('an awaited child on a nested client runs as a nested operation', async ({ assert }) => {
