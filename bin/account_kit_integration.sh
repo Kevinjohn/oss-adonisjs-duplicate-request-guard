@@ -5,6 +5,7 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 fixture="$repo/tests/fixtures/account-kit"
 mode=${1:-source}
+account_kit_archive=${ACCOUNT_KIT_ARCHIVE:-}
 case "$mode" in
   source) ;;
   built|both)
@@ -33,7 +34,24 @@ if [[ "$mode" != source ]]; then
 fi
 
 cd -- "$host"
-pnpm install --frozen-lockfile
+if [[ -n "$account_kit_archive" ]]; then
+  if [[ ! -f "$account_kit_archive" ]]; then
+    echo "Account Kit candidate archive not found: $account_kit_archive" >&2
+    exit 1
+  fi
+  account_kit_archive=$(realpath -- "$account_kit_archive")
+  ACCOUNT_KIT_ARCHIVE="$account_kit_archive" node --input-type=module -e '
+    import { readFile, writeFile } from "node:fs/promises"
+    const manifest = JSON.parse(await readFile("package.json", "utf8"))
+    manifest.devDependencies["@kevinjohn/adonisjs-account-kit"] = `file:${process.env.ACCOUNT_KIT_ARCHIVE}`
+    await writeFile("package.json", `${JSON.stringify(manifest, null, 2)}\n`)
+  '
+  echo "Account Kit candidate archive: $account_kit_archive"
+  sha256sum -- "$account_kit_archive"
+  pnpm install --no-frozen-lockfile
+else
+  pnpm install --frozen-lockfile
+fi
 if [[ ${ACCOUNT_KIT_LATEST_PEERS:-0} == 1 ]]; then
   pnpm update @adonisjs/assembler @adonisjs/core @adonisjs/lucid
 fi
