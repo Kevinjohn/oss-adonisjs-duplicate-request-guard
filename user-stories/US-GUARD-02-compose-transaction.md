@@ -7,7 +7,7 @@ As a transaction owner, I want a deduplicated operation to share my transaction 
 **Entry:** Call `requestDeduplicator.executeIn(trx, operation, input)` inside the transaction callback.
 **Documentation:** [README transaction contracts](../README.md#contracts)
 **Source:** [`executeIn`](../src/receipts.ts)
-**Coverage:** [`tests/nesting.spec.ts`](../tests/nesting.spec.ts), [`tests/rollback.spec.ts`](../tests/rollback.spec.ts), [`tests/connections.spec.ts`](../tests/connections.spec.ts)
+**Coverage:** [`tests/nesting.spec.ts`](../tests/nesting.spec.ts), [`tests/rollback.spec.ts`](../tests/rollback.spec.ts), [`tests/connections.spec.ts`](../tests/connections.spec.ts), [Account Kit integration tests](../tests/fixtures/account-kit/tests/kit.spec.ts) via [`bin/account_kit_integration.sh`](../bin/account_kit_integration.sh)
 
 ## Acceptance criteria
 

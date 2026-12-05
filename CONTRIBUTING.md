@@ -31,6 +31,16 @@ bash bin/account_kit_integration.sh built
 The fixture installs its own pinned dependencies in a temporary directory. CI runs both modes
 with the standard and latest supported peers.
 
+To test a packed Account Kit candidate without changing the fixture's release pin, set
+`ACCOUNT_KIT_ARCHIVE` to the archive path:
+
+```sh
+ACCOUNT_KIT_ARCHIVE=/path/to/account-kit.tgz bash bin/account_kit_integration.sh both
+```
+
+The script prints the resolved archive path and SHA-256. The override applies only to the temporary
+host, and candidate results do not establish behavior from a released Kit archive.
+
 ## Checks
 
 Run the repository scripts, not the bare tools. They carry the flags used by CI.
