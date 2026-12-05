@@ -16,6 +16,13 @@ case "$mode" in
     ;;
   *) echo 'Usage: bash bin/account_kit_integration.sh [source|built|both]' >&2; exit 1 ;;
 esac
+if [[ -n "$account_kit_archive" ]]; then
+  if [[ ! -f "$account_kit_archive" ]]; then
+    echo "Account Kit candidate archive not found: $account_kit_archive" >&2
+    exit 1
+  fi
+  account_kit_archive=$(realpath -- "$account_kit_archive")
+fi
 
 host=$(mktemp -d)
 trap 'rm -rf -- "$host"' EXIT
@@ -35,11 +42,6 @@ fi
 
 cd -- "$host"
 if [[ -n "$account_kit_archive" ]]; then
-  if [[ ! -f "$account_kit_archive" ]]; then
-    echo "Account Kit candidate archive not found: $account_kit_archive" >&2
-    exit 1
-  fi
-  account_kit_archive=$(realpath -- "$account_kit_archive")
   ACCOUNT_KIT_ARCHIVE="$account_kit_archive" node --input-type=module -e '
     import { readFile, writeFile } from "node:fs/promises"
     const manifest = JSON.parse(await readFile("package.json", "utf8"))
