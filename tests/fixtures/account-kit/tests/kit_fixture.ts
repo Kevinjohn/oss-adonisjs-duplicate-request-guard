@@ -76,8 +76,8 @@ export interface KitFixture {
 }
 
 /**
- * A real AdonisJS app with Lucid, the limiter and Account Kit 0.12.0, after `node ace configure`
- * for the Kit and for this package, with all migrations run.
+ * A real AdonisJS app with Lucid, the limiter and the installed Account Kit package, after
+ * `node ace configure` for the Kit and for this package, with all migrations run.
  */
 export async function bootKit(
   options: { appMigration?: string; parent?: string } = {}

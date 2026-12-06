@@ -5,6 +5,7 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 fixture="$repo/tests/fixtures/account-kit"
 mode=${1:-source}
+account_kit_archive=${ACCOUNT_KIT_ARCHIVE:-}
 case "$mode" in
   source) ;;
   built|both)
@@ -15,6 +16,13 @@ case "$mode" in
     ;;
   *) echo 'Usage: bash bin/account_kit_integration.sh [source|built|both]' >&2; exit 1 ;;
 esac
+if [[ -n "$account_kit_archive" ]]; then
+  if [[ ! -f "$account_kit_archive" ]]; then
+    echo "Account Kit candidate archive not found: $account_kit_archive" >&2
+    exit 1
+  fi
+  account_kit_archive=$(realpath -- "$account_kit_archive")
+fi
 
 host=$(mktemp -d)
 trap 'rm -rf -- "$host"' EXIT
@@ -33,7 +41,22 @@ if [[ "$mode" != source ]]; then
 fi
 
 cd -- "$host"
-pnpm install --frozen-lockfile
+if [[ -n "$account_kit_archive" ]]; then
+  ACCOUNT_KIT_ARCHIVE="$account_kit_archive" node --input-type=module -e '
+    import { createHash } from "node:crypto"
+    import { readFile, writeFile } from "node:fs/promises"
+    const manifest = JSON.parse(await readFile("package.json", "utf8"))
+    manifest.devDependencies["@kevinjohn/adonisjs-account-kit"] = `file:${process.env.ACCOUNT_KIT_ARCHIVE}`
+    await writeFile("package.json", `${JSON.stringify(manifest, null, 2)}\n`)
+    // Hash with Node: sha256sum is missing on macOS.
+    const digest = createHash("sha256").update(await readFile(process.env.ACCOUNT_KIT_ARCHIVE))
+    console.log(`Account Kit candidate archive: ${process.env.ACCOUNT_KIT_ARCHIVE}`)
+    console.log(`Account Kit candidate SHA-256: ${digest.digest("hex")}`)
+  '
+  pnpm install --no-frozen-lockfile
+else
+  pnpm install --frozen-lockfile
+fi
 if [[ ${ACCOUNT_KIT_LATEST_PEERS:-0} == 1 ]]; then
   pnpm update @adonisjs/assembler @adonisjs/core @adonisjs/lucid
 fi
