@@ -43,13 +43,16 @@ fi
 cd -- "$host"
 if [[ -n "$account_kit_archive" ]]; then
   ACCOUNT_KIT_ARCHIVE="$account_kit_archive" node --input-type=module -e '
+    import { createHash } from "node:crypto"
     import { readFile, writeFile } from "node:fs/promises"
     const manifest = JSON.parse(await readFile("package.json", "utf8"))
     manifest.devDependencies["@kevinjohn/adonisjs-account-kit"] = `file:${process.env.ACCOUNT_KIT_ARCHIVE}`
     await writeFile("package.json", `${JSON.stringify(manifest, null, 2)}\n`)
+    // Hash with Node: sha256sum is missing on macOS.
+    const digest = createHash("sha256").update(await readFile(process.env.ACCOUNT_KIT_ARCHIVE))
+    console.log(`Account Kit candidate archive: ${process.env.ACCOUNT_KIT_ARCHIVE}`)
+    console.log(`Account Kit candidate SHA-256: ${digest.digest("hex")}`)
   '
-  echo "Account Kit candidate archive: $account_kit_archive"
-  sha256sum -- "$account_kit_archive"
   pnpm install --no-frozen-lockfile
 else
   pnpm install --frozen-lockfile
