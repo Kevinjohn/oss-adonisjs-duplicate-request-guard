@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-06
+
 ### Breaking changes
 
 - A host-supplied `actorId`, `scopeId` or operation name that is not a string or exceeds
