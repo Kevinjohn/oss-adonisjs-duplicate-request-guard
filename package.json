@@ -26,7 +26,7 @@
     "test": "c8 pnpm quick:test",
     "check:changed": "node --import=@poppinss/ts-exec --enable-source-maps bin/check_changed.ts",
     "precompile": "pnpm lint",
-    "compile": "tsdown && tsc --emitDeclarationOnly --declaration && copyfiles --up=1 \"stubs/**/*.stub\" build/stubs",
+    "compile": "tsdown && tsc --emitDeclarationOnly --declaration",
     "build": "pnpm compile",
     "release": "bash bin/release_check.sh"
   },
@@ -86,7 +86,6 @@
     "@types/node": "^24.0.0",
     "better-sqlite3": "^13.0.0",
     "c8": "^12.0.0",
-    "copyfiles": "^2.4.1",
     "eslint": "^10.16.0",
     "luxon": "^3.0.0",
     "pg": "^8.0.0",
@@ -114,7 +113,14 @@
     "dts": false,
     "treeshake": false,
     "sourcemaps": false,
-    "target": "esnext"
+    "target": "esnext",
+    "copy": [
+      {
+        "from": "stubs/**/*.stub",
+        "to": "build/stubs",
+        "flatten": false
+      }
+    ]
   },
   "prettier": "@adonisjs/prettier-config",
   "packageManager": "pnpm@11.23.0",
