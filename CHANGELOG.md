@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.10.1 - 2026-12-07
+
+### Changed
+
+- Declare optional TypeScript peer support for `^5.9.3 || ^6.0.3` and lower the optional Assembler peer floor to `^8.0.0` for configure tooling.
+
 ## 0.10.0 - 2026-12-06
 
 ### Breaking changes
