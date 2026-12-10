@@ -112,6 +112,46 @@ test('a story edit is formatted and tested without building the package', ({ ass
   assert.notProperty(commands, 'build')
 })
 
+test('a documentation-only change checks source links and builds the site', ({ assert }) => {
+  const commands = listRunnableSteps(planChangedChecks(makeChangedPaths('CONTRIBUTING.md')))
+
+  assert.deepEqual(commands['docs:check'], ['pnpm', 'docs:check'])
+  assert.deepEqual(commands['docs:build'], ['pnpm', 'docs:build'])
+  assert.notProperty(commands, 'build')
+})
+
+test('deleted Markdown and TypeDoc inputs still select documentation checks', ({ assert }) => {
+  for (const path of ['docs/guide/old.md', 'typedoc.json']) {
+    const commands = listRunnableSteps(planChangedChecks([{ path, deleted: true }]))
+    assert.notProperty(commands, 'format', path)
+    assert.deepEqual(commands['docs:check'], ['pnpm', 'docs:check'], path)
+    assert.deepEqual(commands['docs:build'], ['pnpm', 'docs:build'], path)
+  }
+})
+
+test('documentation tooling inputs select documentation checks', ({ assert }) => {
+  for (const path of [
+    'docs/public/example.png',
+    '.vitepress/navigation.ts',
+    'bin/docs_check.ts',
+    'index.ts',
+    'configure.ts',
+    'src/types.ts',
+    'stubs/main.ts',
+    'typedoc.json',
+    'package.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    'patches/typedoc@0.28.20.patch',
+    'tsconfig.json',
+    '.github/workflows/docs.yml',
+  ]) {
+    const commands = listRunnableSteps(planChangedChecks(makeChangedPaths(path)))
+    assert.deepEqual(commands['docs:check'], ['pnpm', 'docs:check'], path)
+    assert.deepEqual(commands['docs:build'], ['pnpm', 'docs:build'], path)
+  }
+})
+
 test('lockfile and workspace changes run lint and typecheck', ({ assert }) => {
   for (const path of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     assert.properties(
@@ -202,10 +242,17 @@ test('--static names each selected suite in a skip line instead of running it', 
     static: true,
   })
 
-  assert.deepEqual(Object.keys(listRunnableSteps(plan)), ['format', 'lint', 'typecheck'])
+  assert.deepEqual(Object.keys(listRunnableSteps(plan)), [
+    'format',
+    'lint',
+    'typecheck',
+    'docs:check',
+  ])
+  assert.deepEqual(listRunnableSteps(plan)['docs:check'], ['pnpm', 'docs:check'])
   for (const [label, skip] of [
     ['test suite', '--static leaves out pnpm quick:test'],
     ['build', '--static leaves out pnpm build'],
+    ['docs:build', '--static leaves out pnpm docs:build'],
   ])
     assert.deepInclude(plan, { label, skip })
 })

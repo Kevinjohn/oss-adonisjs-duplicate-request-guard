@@ -74,4 +74,4 @@ receipt if rerunning could duplicate an effect. Once a fresh attempt is safe, pa
 pending row and `false` when the row is absent or completed.
 
 See the [operation callback contract](operation-contract.md), [getting started guide](../guide/getting-started.md), [transaction guide](../guide/transactions.md),
-[errors](errors.md) and [generated API](api/).
+[errors](errors.md) and [API overview](api.md).

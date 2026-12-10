@@ -22,13 +22,17 @@ transaction. Await the operation before issuing another query on that transactio
 ```ts
 await db.transaction(async (trx) => {
   const outcome = await requestDeduplicator.executeIn(trx, createNote, input)
-  await trx.from('audit_events').insert({ note_id: outcome.result.noteId })
+  if (!outcome.replayed) {
+    await trx.from('audit_events').insert({ note_id: outcome.result.noteId })
+  }
 })
 ```
 
 `executeIn` uses a savepoint, but its result is provisional. The host transaction still decides
-whether the receipt and surrounding writes commit. If the operation rejects, decide whether to
-continue with a still-usable transaction or roll it back. Stop querying after the transaction ends.
+whether the receipt and surrounding writes commit. The guard does not deduplicate arbitrary writes
+made by the caller. The example uses `outcome.replayed` to skip the audit insert when returning a
+stored result. If the operation rejects, decide whether to continue with a still-usable transaction
+or roll it back. Stop querying after the transaction ends.
 
 ## Keep callbacks retry-safe
 
@@ -50,4 +54,4 @@ Lost-transaction detection covers connections after their first check. Without t
 the first deduplicated operation performs it, and an SQLite-ended transaction may not be detected
 until then.
 
-The API reference documents the full method contracts and managed transaction boundaries.
+The [API overview](../reference/api.md) links to the method contracts and transaction boundaries.

@@ -1,5 +1,5 @@
 /*
- * @kevinjohn/adonisjs-lucid-soft-delete
+ * @kevinjohn/adonisjs-request-deduplication
  *
  * (c) 2026 Kevinjohn Gallagher
  *
