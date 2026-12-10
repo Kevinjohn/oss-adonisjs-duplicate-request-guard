@@ -67,6 +67,19 @@ test('a changed spec runs on its own and requires executed tests', ({ assert }) 
   })
 })
 
+test('changes to the packed-only spec select the build and dedicated validation', ({ assert }) => {
+  const paths = makeChangedPaths('tests/package_files.spec.ts')
+  const steps = listRunnableSteps(planChangedChecks(paths))
+  assert.deepEqual(steps.build, ['pnpm', 'build'])
+  assert.deepEqual(steps['built exports'], ['pnpm', 'test:built-exports'])
+  assert.isUndefined(steps.tests)
+  const staticPlan = planChangedChecks(paths, { static: true })
+  assert.deepInclude(staticPlan, {
+    label: 'built exports',
+    skip: '--static leaves out pnpm test:built-exports',
+  })
+})
+
 test('a PostgreSQL integration spec runs with PostgreSQL 16 without the coverage wrapper', ({
   assert,
 }) => {
@@ -311,9 +324,22 @@ test('--static names each selected suite in a skip line instead of running it', 
   for (const [label, skip] of [
     ['test suite', '--static leaves out pnpm quick:test'],
     ['build', '--static leaves out pnpm build'],
+    ['built exports', '--static leaves out pnpm test:built-exports'],
     ['docs:build', '--static leaves out pnpm docs:build'],
   ])
     assert.deepInclude(plan, { label, skip })
+})
+
+test('package changes run built-export validation after the build', ({ assert }) => {
+  const plan = planChangedChecks(makeChangedPaths('src/receipts.ts'))
+  const labels = plan.filter((step) => 'command' in step).map((step) => step.label)
+  assert.isAbove(labels.indexOf('build'), -1)
+  assert.isAbove(labels.indexOf('built exports'), labels.indexOf('build'))
+  assert.deepEqual(listRunnableSteps(plan)['built exports'], ['pnpm', 'test:built-exports'])
+  assert.deepInclude(planChangedChecks(makeChangedPaths('src/receipts.ts'), { static: true }), {
+    label: 'built exports',
+    skip: '--static leaves out pnpm test:built-exports',
+  })
 })
 
 test('--static still runs the changed specs on their own', ({ assert }) => {

@@ -94,3 +94,16 @@ container name and a distinct loopback port, for example
 
 The managed launcher allows 30 seconds for container creation. Override that deadline in seconds
 with `PG_CREATE_TIMEOUT_SECONDS` when needed.
+
+## Built exports and packed consumers
+
+`pnpm test:built-exports` checks every built export and declaration after `pnpm build`.
+`pnpm test:consumer` packs the package and exercises isolated consumers against declared peer
+floors and latest peers, using SQLite and PostgreSQL 16. Select a subset with
+`pnpm test:consumer --profile=floor|latest|all --database=sqlite|pg|all`; both options default to
+`all`. The managed PostgreSQL run uses loopback port `55451` and container name
+`request-dedup-pg16`; set `DB_PORT` and `DB_CONTAINER` to choose another available port and name.
+When running alongside another managed server, use distinct values for both options.
+For an existing PostgreSQL 16 service, set `CONSUMER_PG_EXTERNAL=1` and provide `DB_DATABASE`
+(plus `DB_HOST`, `DB_PORT`, `DB_USER` and `DB_PASSWORD` as needed). Consumer temporary files are
+removed when the command exits.

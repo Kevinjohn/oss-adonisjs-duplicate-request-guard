@@ -35,6 +35,7 @@ jobs:
           disable_search: true
           fail_ci_if_error: false
       - run: pnpm build
+      - run: pnpm test:built-exports
       - name: Test packed candidate in a clean SQLite host
         run: |
           mkdir -p tmp/consumer-package
