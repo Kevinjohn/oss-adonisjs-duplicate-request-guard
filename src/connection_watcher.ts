@@ -180,6 +180,10 @@ export class ConnectionWatcher {
     return this.#postgres.failedTransactionError(connection)
   }
 
+  isFailedPostgresTransaction(connection: DriverConnection) {
+    return this.#postgres.isFailedTransaction(connection)
+  }
+
   verifyPostgresTransaction(trx: TransactionClientContract, connection: DriverConnection) {
     return this.#postgres.verifyTransaction(trx, connection)
   }

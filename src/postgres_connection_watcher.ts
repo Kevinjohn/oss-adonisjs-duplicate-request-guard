@@ -8,6 +8,7 @@ type Observation = {
   savepoints: string[]
   failed?: boolean
   confirmOwner?: boolean
+  confirmationInherited?: boolean
 }
 
 type TransactionCommand = {
@@ -28,14 +29,18 @@ function responseCommandTags(response: unknown): string[] | undefined {
   return tags
 }
 
-function commandTagMatches(kind: TransactionCommand['kind'], tag: string) {
+function commandTagMatches(
+  kind: TransactionCommand['kind'],
+  tag: string,
+  commands: TransactionCommand[]
+) {
   if (kind === 'begin') return tag === 'BEGIN'
   if (kind === 'savepoint') return tag === 'SAVEPOINT'
   if (kind === 'release') return tag === 'RELEASE'
   if (kind === 'rollback_to') return tag === 'ROLLBACK'
   return (
     tag === 'COMMIT' ||
-    tag === 'ROLLBACK' ||
+    (tag === 'ROLLBACK' && !commands.some(({ kind: other }) => other === 'rollback_to')) ||
     tag === 'END' ||
     tag === 'PREPARE TRANSACTION' ||
     tag.startsWith('COMMIT ') ||
@@ -336,6 +341,7 @@ export class PostgresConnectionWatcher {
       const commands = transactionCommands(query.sql)
       if (commands.length > 0) {
         if (commands.some(({ kind }) => kind === 'end')) {
+          observation.confirmationInherited = observation.confirmOwner === true
           observation.confirmOwner = true
         }
         const status = transactionStatus(queryConnection(query) ?? ({} as DriverConnection))
@@ -374,16 +380,28 @@ export class PostgresConnectionWatcher {
       const { observation, connection } = observationFor(query)
       const tags = responseCommandTags(response)
       if (!tags) return
-      const executedCommands = commands.filter((command) =>
-        tags.some((tag) => commandTagMatches(command.kind, tag))
-      )
+      const usedTags = new Set<number>()
+      const executedCommands = commands.filter((command) => {
+        const index = tags.findIndex(
+          (tag, tagIndex) =>
+            !usedTags.has(tagIndex) && commandTagMatches(command.kind, tag, commands)
+        )
+        if (index < 0) return false
+        usedTags.add(index)
+        return true
+      })
       if (executedCommands.length > 0) {
         this.#applyCommands(observation, connection, executedCommands)
-      } else if (observation.confirmOwner && tags.every((tag) => !isTransactionCommandTag(tag))) {
+      } else if (
+        observation.confirmOwner &&
+        !observation.confirmationInherited &&
+        tags.every((tag) => !isTransactionCommandTag(tag))
+      ) {
         // A non-transaction command tag disproves lexical boundaries in constructs such as a
         // SQL-standard CREATE FUNCTION body. Keep the original owner only when the backend still
         // reports a transaction or this lease already has a server-issued XID.
         observation.confirmOwner = false
+        observation.confirmationInherited = false
         observation.lease = this.#canConfirmOpen(observation, connection) ? 'open' : 'unknown'
       }
     })
@@ -428,6 +446,7 @@ export class PostgresConnectionWatcher {
       }
       observation.transactionId = transactionId
       observation.confirmOwner = false
+      observation.confirmationInherited = false
       observation.lease = 'open'
       return true
     } catch (error) {
@@ -461,6 +480,14 @@ export class PostgresConnectionWatcher {
       })
     }
     return undefined
+  }
+
+  isFailedTransaction(connection: DriverConnection) {
+    const observation = this.#bindings.get(connection)
+    return (
+      observation?.lease !== 'lost' &&
+      Boolean(observation?.failed || transactionStatus(connection) === 'E')
+    )
   }
 
   isLost(connection: DriverConnection) {

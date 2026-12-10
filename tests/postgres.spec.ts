@@ -481,12 +481,59 @@ if (postgresEnabled) {
       })
     })
 
+    test('rolls back a failed batch before its later apparent transaction boundary', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      await client.transaction(async (trx) => {
+        guard.assertSupportedConnection(trx)
+        const failsBeforeCommit = {
+          ...basicOperation,
+          work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+            await context.trx.rawQuery('SELECT 1 / 0; COMMIT')
+            return { body: 'unreachable' }
+          },
+        }
+        assert.equal(
+          await code(guard.executeIn(trx, failsBeforeCommit, makeOperationInput(43))),
+          '22012'
+        )
+        const { rows } = (await trx.rawQuery('SELECT 1 AS still_open')) as {
+          rows: { still_open: number }[]
+        }
+        assert.equal(rows[0].still_open, 1)
+        assert.propertyVal(
+          await guard.executeIn(trx, basicOperation, makeOperationInput(44)),
+          'replayed',
+          false
+        )
+      })
+    })
+
     test('rolls back after a SQL atomic function body without losing its host transaction', async ({
       assert,
     }) => {
       const { client, schema } = await createPostgresDatabase()
       await client.transaction(async (trx) => {
         guard.assertSupportedConnection(trx)
+        const invalidAtomicBody = {
+          ...basicOperation,
+          work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+            await context.trx.rawQuery(
+              `CREATE FUNCTION ${schema}.invalid_atomic_body() RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT 1; END ATOMIC`
+            )
+            return { body: 'unreachable' }
+          },
+        }
+        assert.equal(
+          await code(guard.executeIn(trx, invalidAtomicBody, makeOperationInput(45))),
+          '42601'
+        )
+        const { rows: afterInvalidBody } = (await trx.rawQuery('SELECT 1 AS still_open')) as {
+          rows: { still_open: number }[]
+        }
+        assert.equal(afterInvalidBody[0].still_open, 1)
+
         const rejected = {
           ...basicOperation,
           work: async (context: Parameters<typeof basicOperation.work>[0]) => {

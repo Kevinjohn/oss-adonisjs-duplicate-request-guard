@@ -315,6 +315,29 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   assert.isTrue(await recoverable.watcher.verifyTransaction(ownerTrx, recoverable.connection))
   assert.isTrue(recoverable.watcher.isOpen(recoverable.connection))
 
+  const atomicBatch = makeWatcherHarness()
+  const atomicOwner = {
+    rawQuery: async () => ({ rows: [{ transaction_id: '43' }] }),
+  } as unknown as TransactionClientContract
+  const hostPoint = atomicBatch.query('SAVEPOINT host_before')
+  atomicBatch.queries.emit('query', hostPoint)
+  atomicBatch.queries.emit('query-response', commandResponse(hostPoint.sql), hostPoint)
+  assert.isTrue(await atomicBatch.watcher.verifyTransaction(atomicOwner, atomicBatch.connection))
+  const atomicSql =
+    'CREATE FUNCTION atomic_body() RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT 1; END; ROLLBACK TO host_before'
+  const atomicAndRollback = atomicBatch.query(atomicSql)
+  atomicBatch.queries.emit('query', atomicAndRollback)
+  atomicBatch.setStatus('T')
+  atomicBatch.queries.emit(
+    'query-response',
+    [{ command: 'CREATE FUNCTION' }, { command: 'ROLLBACK' }],
+    atomicAndRollback
+  )
+  assert.isFalse(atomicBatch.watcher.isLost(atomicBatch.connection))
+  assert.isFalse(atomicBatch.watcher.isOpen(atomicBatch.connection))
+  assert.isTrue(await atomicBatch.watcher.verifyTransaction(atomicOwner, atomicBatch.connection))
+  assert.isTrue(atomicBatch.watcher.isOpen(atomicBatch.connection))
+
   const ambiguous = makeWatcherHarness()
   const originalOwner = {
     rawQuery: async () => ({ rows: [{ transaction_id: '43' }] }),
