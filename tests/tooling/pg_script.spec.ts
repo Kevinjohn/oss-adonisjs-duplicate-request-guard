@@ -8,6 +8,7 @@ import { test } from '@japa/runner'
 import {
   captureChildOutput,
   collectExit,
+  isAlive,
   isGone,
   waitForFile,
   waitForPid,
@@ -42,6 +43,7 @@ async function makeFixture(
       | 'blocked-version'
     testSignalsParent?: boolean
     stubbornTest?: boolean
+    signalProcess?: typeof process.kill
   } = {}
 ): Promise<Fixture> {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'request-dedup-pg-script-'))
@@ -61,9 +63,11 @@ async function makeFixture(
   registerCleanup(async () => {
     for (const record of [fixture.dockerPid, fixture.testPid]) {
       const pid = Number(await readFile(record, 'utf8').catch(() => ''))
-      if (pid > 0) {
+      await rm(record, { force: true })
+      if (pid > 0 && (await isAlive(pid))) {
         try {
-          process.kill(-pid, 'SIGKILL')
+          const signal = options.signalProcess ?? process.kill
+          signal(-pid, 'SIGKILL')
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
         }
@@ -191,8 +195,12 @@ async function makeFixture(
   return fixture
 }
 
-function launch(fixture: Fixture, mode: 'start' | 'test' = 'test'): ChildProcess {
-  const child = spawn('bash', [runnerPath, mode], {
+function launch(
+  fixture: Fixture,
+  mode: 'start' | 'test' = 'test',
+  launcher = runnerPath
+): ChildProcess {
+  const child = spawn('bash', [launcher, mode], {
     cwd: repoRoot,
     detached: true,
     env: fixture.env,
@@ -201,6 +209,88 @@ function launch(fixture: Fixture, mode: 'start' | 'test' = 'test'): ChildProcess
   fixture.child = child
   return child
 }
+
+async function retireFixtureProcess(record: string, pid: number) {
+  if (!(await isGone(pid))) return false
+  await rm(record, { force: true })
+  return true
+}
+
+test('retired fixture identities are never signalled during failed-assertion cleanup', async ({
+  assert,
+}) => {
+  let cleanupFixture: (() => Promise<void>) | undefined
+  const signalled: number[] = []
+  const fixture = await makeFixture(
+    (callback) => {
+      cleanupFixture = callback
+    },
+    {
+      failure: 'blocked-pull',
+      signalProcess: (pid) => {
+        signalled.push(pid)
+        return true
+      },
+    }
+  )
+  try {
+    const child = launch(fixture)
+    const result = collectExit(child, await captureChildOutput(child))
+    const pid = await waitForPid(fixture.dockerPid)
+    child.kill('SIGTERM')
+    await result
+    assert.isTrue(await retireFixtureProcess(fixture.dockerPid, pid))
+    assert.isFalse(existsSync(fixture.dockerPid))
+    await assert.rejects(async () => {
+      assert.fail('Simulated later assertion failure')
+    }, /Simulated later assertion failure/)
+  } finally {
+    await cleanupFixture?.()
+  }
+  assert.deepEqual(signalled, [])
+})
+
+test('cleans a created container when TERM arrives before the launcher registers its PID', async ({
+  cleanup,
+  assert,
+}) => {
+  const fixture = await makeFixture(cleanup)
+  const checkout = path.join(fixture.directory, 'instrumented')
+  await mkdir(path.join(checkout, 'bin'), { recursive: true })
+  const instrumentedLauncher = path.join(checkout, 'bin/pg.sh')
+  const staged = path.join(fixture.directory, 'signal-staged')
+  fixture.env.MOCK_SIGNAL_STAGED = staged
+  const launcher = await readFile(runnerPath, 'utf8')
+  const beforeRegistration = '  child=$!'
+  assert.include(launcher, beforeRegistration)
+  await writeFile(
+    instrumentedLauncher,
+    launcher.replace(
+      beforeRegistration,
+      `
+  if [[ "$*" == "docker container create "* ]]; then
+    for ((attempt=0; attempt<250; attempt++)); do
+      if [[ -f "$MOCK_CREATED" ]]; then
+        touch "$MOCK_SIGNAL_STAGED"
+        kill -TERM "$$"
+        break
+      fi
+      sleep 0.02
+    done
+  fi
+${beforeRegistration}`
+    )
+  )
+  const child = launch(fixture, 'test', instrumentedLauncher)
+  const result = await collectExit(child, await captureChildOutput(child))
+  assert.equal(result.code, 143, result.text)
+  assert.isTrue(existsSync(staged), result.text)
+  assert.isFalse(existsSync(fixture.created))
+  assert.match(await readFile(fixture.dockerLog, 'utf8'), /container rm -fv fixture-container/)
+  assert.isFalse(
+    readdirSync(fixture.directory).some((name) => name.startsWith('request-dedup-pg-'))
+  )
+})
 
 test('removes a container created before Docker returned its ID', async ({ cleanup, assert }) => {
   const fixture = await makeFixture(cleanup, { failure: 'missing-id' })
@@ -238,9 +328,9 @@ for (const phase of [
     ])
     assert.notEqual(result, 'pending', 'signal cleanup must not wait for Docker')
     if (result === 'pending') throw new Error('Timed out waiting for signal cleanup')
+    assert.isTrue(await retireFixtureProcess(fixture.dockerPid, dockerPid))
     assert.equal(result.code, 143, result.text)
     await waitForFile(fixture.dockerTerminated)
-    assert.isTrue(await isGone(dockerPid))
     assert.isFalse(existsSync(fixture.created))
     assert.isFalse(
       readdirSync(fixture.directory).some((name) => name.startsWith('request-dedup-pg-create.'))
@@ -264,7 +354,10 @@ test('bounds local Docker create and removes a partial container', async ({ clea
   const fixture = await makeFixture(cleanup, { failure: 'blocked-create' })
   fixture.env.PG_CREATE_TIMEOUT_SECONDS = '1'
   const child = launch(fixture)
-  const result = await collectExit(child, await captureChildOutput(child))
+  const exited = collectExit(child, await captureChildOutput(child))
+  const pid = await waitForPid(fixture.dockerPid)
+  const result = await exited
+  assert.isTrue(await retireFixtureProcess(fixture.dockerPid, pid))
   const dockerLog = await readFile(fixture.dockerLog, 'utf8')
   assert.equal(result.code, 124, result.text)
   assert.include(result.text, 'within 1 seconds')
@@ -381,11 +474,11 @@ test('changed-check timeout lets the PostgreSQL launcher clean up its stubborn t
   const resultPromise = collectExit(child, await captureChildOutput(child))
   const pid = await waitForPid(fixture.testPid)
   const result = await resultPromise
+  assert.isTrue(await retireFixtureProcess(fixture.testPid, pid))
   assert.equal(result.code, 1, result.text)
   assert.include(result.text, 'fail postgres tests (Docker required)')
   assert.include(result.text, 'stopped after 15 minutes')
   assert.notInclude(result.text, 'cleanup failed')
-  assert.isTrue(await isGone(pid))
   assert.isTrue(existsSync(fixture.testTerminated))
   assert.isFalse(existsSync(fixture.created))
   assert.match(await readFile(fixture.dockerLog, 'utf8'), /container rm -fv [0-9a-f]{12,64}/)

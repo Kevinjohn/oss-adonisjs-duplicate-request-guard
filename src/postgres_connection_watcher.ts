@@ -12,7 +12,7 @@ type Observation = {
   lastQuery?: {
     sql: string
     commands: TransactionCommand[]
-    endAcknowledged?: boolean
+    protocol?: { next: number; mayHaveEnded: boolean }
   }
 }
 
@@ -34,18 +34,14 @@ function responseCommandTags(response: unknown): string[] | undefined {
   return tags
 }
 
-function commandTagMatches(
-  kind: TransactionCommand['kind'],
-  tag: string,
-  commands: TransactionCommand[]
-) {
+function commandTagMatches(kind: TransactionCommand['kind'], tag: string) {
   if (kind === 'begin') return tag === 'BEGIN'
   if (kind === 'savepoint') return tag === 'SAVEPOINT'
   if (kind === 'release') return tag === 'RELEASE'
   if (kind === 'rollback_to') return tag === 'ROLLBACK'
   return (
     tag === 'COMMIT' ||
-    (tag === 'ROLLBACK' && !commands.some(({ kind: other }) => other === 'rollback_to')) ||
+    tag === 'ROLLBACK' ||
     tag === 'END' ||
     tag === 'PREPARE TRANSACTION' ||
     tag.startsWith('COMMIT ') ||
@@ -75,6 +71,9 @@ export function transactionCommands(sql: string): TransactionCommand[] {
   let index = 0
   let blockDepth = 0
   let dollarQuote = ''
+  let atomicDepth = 0
+  let caseDepth = 0
+  let previousWord = ''
   const finish = () => {
     const [first, second, third, fourth, fifth] = tokens
     const name = (token: (typeof tokens)[number] | undefined) =>
@@ -104,6 +103,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       commands.push({ kind: 'release', savepoint: name(second === 'savepoint' ? third : second) })
     }
     tokens.length = 0
+    previousWord = ''
   }
 
   while (index < sql.length) {
@@ -193,7 +193,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       }
     }
     if (character === ';') {
-      finish()
+      if (atomicDepth === 0) finish()
       index++
       continue
     }
@@ -206,7 +206,22 @@ export function transactionCommands(sql: string): TransactionCommand[] {
         if (!/[A-Za-z_0-9$]/.test(nextCodePoint) && nextCodePoint.codePointAt(0)! < 0x80) break
         index += nextCodePoint.length
       }
-      if (tokens.length < 5) tokens.push(sql.slice(start, index).toLowerCase())
+      if (tokens.length < 5 || tokens[0] === 'create') {
+        const word = sql.slice(start, index).toLowerCase()
+        // A SQL-standard routine body is part of CREATE, with one backend completion tag.
+        if (tokens[0] === 'create') {
+          if (previousWord === 'begin' && word === 'atomic') atomicDepth++
+          else if (atomicDepth > 0) {
+            if (word === 'case') caseDepth++
+            else if (word === 'end') {
+              if (caseDepth > 0) caseDepth--
+              else atomicDepth--
+            }
+          }
+          previousWord = word
+        }
+        if (tokens.length < 5) tokens.push(word)
+      }
       continue
     }
     index++
@@ -238,12 +253,16 @@ export class PostgresConnectionWatcher {
     if (!connection.connection || this.#watchedProtocols.has(connection)) return
     this.#watchedProtocols.add(connection)
     connection.connection.on('commandComplete', ({ text }) => {
-      const query = this.#bindings.get(connection)?.lastQuery
-      if (
-        query?.endAcknowledged !== undefined &&
-        /^(?:COMMIT|ROLLBACK|END|PREPARE TRANSACTION)(?: |$)/.test(text)
-      ) {
-        query.endAcknowledged = true
+      const pending = this.#bindings.get(connection)?.lastQuery
+      if (!pending?.protocol) return
+      const tag = text.toUpperCase()
+      if (!isTransactionCommandTag(tag)) return
+      const command = pending.commands[pending.protocol.next]
+      if (!command || !commandTagMatches(command.kind, tag)) {
+        pending.protocol.mayHaveEnded = true
+      } else {
+        pending.protocol.next++
+        if (command.kind === 'end') pending.protocol.mayHaveEnded = true
       }
     })
   }
@@ -368,7 +387,7 @@ export class PostgresConnectionWatcher {
       observation.lastQuery = {
         sql: query.sql,
         commands,
-        endAcknowledged: hasEnd && connection?.connection ? false : undefined,
+        protocol: hasEnd && connection?.connection ? { next: 0, mayHaveEnded: false } : undefined,
       }
       if (commands.length > 0) {
         if (hasEnd) {
@@ -395,7 +414,7 @@ export class PostgresConnectionWatcher {
       const code = (error as NodeJS.ErrnoException).code
       const status = transactionStatus(connection ?? ({} as DriverConnection))
       const pending = observation.lastQuery
-      if (pending?.sql === query.sql && pending.endAcknowledged === false) {
+      if (pending?.sql === query.sql && pending.protocol?.mayHaveEnded === false) {
         observation.confirmOwner = observation.confirmationInherited
         observation.confirmationInherited = false
       }
@@ -416,16 +435,11 @@ export class PostgresConnectionWatcher {
       if (commands.length === 0) return
       const tags = responseCommandTags(response)
       if (!tags) return
-      const usedTags = new Set<number>()
-      const executedCommands = commands.filter((command) => {
-        const index = tags.findIndex(
-          (tag, tagIndex) =>
-            !usedTags.has(tagIndex) && commandTagMatches(command.kind, tag, commands)
-        )
-        if (index < 0) return false
-        usedTags.add(index)
-        return true
-      })
+      const executedCommands: TransactionCommand[] = []
+      for (const tag of tags) {
+        const next = commands[executedCommands.length]
+        if (next && commandTagMatches(next.kind, tag)) executedCommands.push(next)
+      }
       if (executedCommands.length > 0) {
         this.#applyCommands(observation, connection, executedCommands)
       } else if (

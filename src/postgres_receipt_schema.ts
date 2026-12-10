@@ -1,6 +1,25 @@
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { E_RECEIPT_SCHEMA } from './errors.ts'
 
+const compatibleKeySemantics = `AND NOT EXISTS (
+          SELECT
+          FROM (VALUES (0), (1)) AS key(position)
+          LEFT JOIN pg_catalog.pg_attribute AS key_column
+            ON key_column.attrelid = relation.oid AND key_column.attnum = idx.indkey[key.position]
+            AND key_column.attname IN ('operation', 'command_id', 'request_key')
+          LEFT JOIN pg_catalog.pg_collation AS key_collation
+            ON key_collation.oid = key_column.attcollation AND key_collation.collisdeterministic
+          LEFT JOIN pg_catalog.pg_opclass AS key_class ON key_class.oid = idx.indclass[key.position]
+            AND key_class.opcmethod = btree.oid
+            AND key_class.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
+            AND key_class.opcdefault AND key_class.opcname IN ('text_ops', 'varchar_ops')
+            AND (key_class.opcintype = key_column.atttypid
+              OR (key_column.atttypid = 'character varying'::pg_catalog.regtype
+                AND key_class.opcintype = 'text'::pg_catalog.regtype))
+          WHERE key_class.oid IS NULL OR key_collation.oid IS NULL
+            OR idx.indcollation[key.position] <> key_column.attcollation
+        )`
+
 /** Finds the first permanent receipt table on the effective search path, excluding session schemas. */
 export async function resolvePostgresReceiptTable(
   trx: TransactionClientContract,
@@ -27,8 +46,8 @@ export async function resolvePostgresReceiptTable(
       .replaceAll('?', '\\003f')
       .replaceAll('"', '""')
     const table = `U&"${identifier}"."request_receipts"`
-    // Take the same table lock as an insert before inspection. Concurrent requests share it,
-    // while ordinary schema changes must wait until the transaction ends.
+    // Take the same table lock as an insert before inspection so concurrent requests can proceed.
+    // Structural or schema-resolution DDL requires the documented quiesced migration window.
     await trx.rawQuery(`LOCK TABLE ${table} IN ROW EXCLUSIVE MODE`)
     await assertPostgresReceiptTable(trx, schema, rows[0].relation_id)
     await trx.rawQuery(`
@@ -58,11 +77,6 @@ export async function resolvePostgresReceiptTable(
       JOIN pg_catalog.pg_am AS btree ON btree.amname = 'btree'
       WHERE namespace.nspname = ? AND relation.relname = 'request_receipts'
         AND idx.indisunique AND idx.indisvalid AND idx.indislive AND idx.indimmediate
-        AND NOT EXISTS (
-          SELECT FROM pg_catalog.pg_index AS incompatible
-          WHERE incompatible.indrelid = relation.oid AND incompatible.indislive
-            AND incompatible.indisready AND NOT incompatible.indimmediate
-        )
         AND idx.indpred IS NULL AND idx.indnkeyatts = 2
         AND operation_column.atttypid IN ('text'::pg_catalog.regtype, 'character varying'::pg_catalog.regtype)
         AND scope_column.atttypid IN ('text'::pg_catalog.regtype, 'character varying'::pg_catalog.regtype)
@@ -73,23 +87,9 @@ export async function resolvePostgresReceiptTable(
         AND operation_collation.collisdeterministic
         AND scope_collation.collisdeterministic
         AND identity_collation.collisdeterministic
-        AND NOT EXISTS (
-          SELECT
-          FROM (VALUES (0), (1)) AS key(position)
-          LEFT JOIN pg_catalog.pg_attribute AS key_column
-            ON key_column.attrelid = relation.oid AND key_column.attnum = idx.indkey[key.position]
-            AND key_column.attnum IN (operation_column.attnum, identity_column.attnum)
-          LEFT JOIN pg_catalog.pg_opclass AS key_class ON key_class.oid = idx.indclass[key.position]
-            AND key_class.opcmethod = btree.oid
-            AND key_class.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
-            AND key_class.opcdefault AND key_class.opcname IN ('text_ops', 'varchar_ops')
-            AND (key_class.opcintype = key_column.atttypid
-              OR (key_column.atttypid = 'character varying'::pg_catalog.regtype
-                AND key_class.opcintype = 'text'::pg_catalog.regtype))
-          WHERE key_class.oid IS NULL
-            OR idx.indcollation[key.position] <> key_column.attcollation
-        )
-        AND idx.indkey[0] <> idx.indkey[1]
+        AND ((idx.indkey[0] = operation_column.attnum AND idx.indkey[1] = identity_column.attnum)
+          OR (idx.indkey[1] = operation_column.attnum AND idx.indkey[0] = identity_column.attnum))
+        ${compatibleKeySemantics}
     `,
       [schema, maxIdentityBytes ?? 0, maxIdentityBytes ?? 0, maxIdentityBytes ?? 0]
     )) as { rows: { identity_column: string }[] }
@@ -128,6 +128,11 @@ export async function assertPostgresReceiptTable(
               JOIN pg_catalog.pg_class AS relation ON relation.oid = receipt_relations.oid
               WHERE relation.relkind NOT IN ('r', 'p') OR relation.relpersistence <> 'p'
                 OR (NOT receipt_relations.is_root AND NOT relation.relispartition)
+                OR EXISTS (
+                  SELECT FROM pg_catalog.pg_index AS arbiter
+                  WHERE arbiter.indrelid = relation.oid AND arbiter.indislive
+                    AND arbiter.indisready AND NOT arbiter.indimmediate
+                )
             ) AS incompatible`,
     [schema, relationId]
   )) as { rows: { found: boolean; incompatible: boolean }[] }
@@ -135,7 +140,11 @@ export async function assertPostgresReceiptTable(
 }
 
 /** Classifies an immediate uniqueness error raised by the receipt insert itself. */
-export async function isPostgresIdentityConflict(trx: TransactionClientContract, error: unknown) {
+export async function isPostgresIdentityConflict(
+  trx: TransactionClientContract,
+  relationId: string,
+  error: unknown
+) {
   const { schema, table, constraint } = error as {
     schema?: string
     table?: string
@@ -143,21 +152,35 @@ export async function isPostgresIdentityConflict(trx: TransactionClientContract,
   }
   if (!schema || !table || !constraint) return false
   const { rows } = (await trx.rawQuery(
-    `SELECT EXISTS (
+    `WITH RECURSIVE relation_ancestors(oid) AS (
+       SELECT named.oid
+       FROM pg_catalog.pg_class AS named
+       JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = named.relnamespace
+       WHERE namespace.nspname = ? AND named.relname = ?
+       UNION ALL
+       SELECT inheritance.inhparent
+       FROM pg_catalog.pg_inherits AS inheritance
+       JOIN relation_ancestors AS child ON child.oid = inheritance.inhrelid
+     )
+     SELECT EXISTS (
        SELECT FROM pg_catalog.pg_class AS index_relation
        JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = index_relation.relnamespace
        JOIN pg_catalog.pg_index AS idx ON idx.indexrelid = index_relation.oid
        JOIN pg_catalog.pg_class AS relation ON relation.oid = idx.indrelid
+       JOIN pg_catalog.pg_am AS btree ON btree.amname = 'btree'
        LEFT JOIN pg_catalog.pg_attribute AS first
          ON first.attrelid = relation.oid AND first.attnum = idx.indkey[0]
        LEFT JOIN pg_catalog.pg_attribute AS second
          ON second.attrelid = relation.oid AND second.attnum = idx.indkey[1]
        WHERE namespace.nspname = ? AND relation.relname = ? AND index_relation.relname = ?
+         AND idx.indisunique AND idx.indisvalid AND idx.indislive AND idx.indimmediate
          AND idx.indnkeyatts = 2 AND idx.indpred IS NULL
+         AND EXISTS (SELECT FROM relation_ancestors WHERE oid = ?::pg_catalog.oid)
+         ${compatibleKeySemantics}
          AND ((first.attname = 'operation' AND second.attname IN ('command_id', 'request_key'))
            OR (second.attname = 'operation' AND first.attname IN ('command_id', 'request_key')))
      ) AS identity_conflict`,
-    [schema, table, constraint]
+    [schema, table, schema, table, constraint, relationId]
   )) as { rows: { identity_conflict: boolean }[] }
   return rows[0].identity_conflict
 }

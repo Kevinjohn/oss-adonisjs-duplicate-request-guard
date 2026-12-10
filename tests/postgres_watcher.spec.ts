@@ -397,7 +397,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   atomicBatch.queries.emit('query-response', commandResponse(hostPoint.sql), hostPoint)
   assert.isTrue(await atomicBatch.watcher.verifyTransaction(atomicOwner, atomicBatch.connection))
   const atomicSql =
-    'CREATE FUNCTION atomic_body() RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT 1; END; ROLLBACK TO host_before'
+    'CREATE FUNCTION atomic_body() RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT CASE WHEN true THEN 1 ELSE 0 END; END; ROLLBACK TO host_before'
   const atomicAndRollback = atomicBatch.query(atomicSql)
   atomicBatch.queries.emit('query', atomicAndRollback)
   atomicBatch.setStatus('T')
@@ -407,7 +407,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
     atomicAndRollback
   )
   assert.isFalse(atomicBatch.watcher.isLost(atomicBatch.connection))
-  assert.isFalse(atomicBatch.watcher.isOpen(atomicBatch.connection))
+  assert.isTrue(atomicBatch.watcher.isOpen(atomicBatch.connection))
   assert.isTrue(await atomicBatch.watcher.verifyTransaction(atomicOwner, atomicBatch.connection))
   assert.isTrue(atomicBatch.watcher.isOpen(atomicBatch.connection))
 
@@ -536,7 +536,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
 test('protocol completion distinguishes failed batches with executed and skipped boundaries', async ({
   assert,
 }) => {
-  for (const completesBoundary of [false, true]) {
+  for (const observed of ['skipped', 'completed', 'unmatched'] as const) {
     const harness = makeWatcherHarness()
     const original = {
       rawQuery: async () => ({ rows: [{ transaction_id: '43' }] }),
@@ -545,13 +545,17 @@ test('protocol completion distinguishes failed batches with executed and skipped
     const statement = harness.query('SELECT 1 / 0; COMMIT; BEGIN; SELECT 1 / 0')
     harness.queries.emit('query', statement)
     harness.protocol.emit('commandComplete', { text: 'SELECT 1' })
-    if (completesBoundary) harness.protocol.emit('commandComplete', { text: 'COMMIT' })
+    if (observed === 'completed') harness.protocol.emit('commandComplete', { text: 'COMMIT' })
+    if (observed === 'unmatched') harness.protocol.emit('commandComplete', { text: 'RELEASE' })
     harness.queries.emit(
       'query-error',
       Object.assign(new Error('division by zero'), { code: '22012' }),
       statement
     )
     assert.isTrue(harness.watcher.isFailedTransaction(harness.connection))
-    assert.equal(harness.watcher.isKnownFailedTransaction(harness.connection), !completesBoundary)
+    assert.equal(
+      harness.watcher.isKnownFailedTransaction(harness.connection),
+      observed === 'skipped'
+    )
   }
 })

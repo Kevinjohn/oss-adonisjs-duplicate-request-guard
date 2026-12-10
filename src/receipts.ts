@@ -196,6 +196,10 @@ function identityCollation(trx: TransactionClientContract) {
   return isPostgres(trx) ? '' : ' COLLATE BINARY'
 }
 
+function exactText(trx: TransactionClientContract, column: 'id' | 'state') {
+  return isPostgres(trx) ? `${column}::text COLLATE pg_catalog."C"` : `${column} COLLATE BINARY`
+}
+
 /** The receipt to complete and the serialised result to store in it. */
 interface CompleteReceiptInput {
   namespace: string
@@ -217,7 +221,7 @@ export async function completeReceipt(
       .from(receiptTableReference(trx, table))
       .whereRaw(`operation${identityCollation(trx)} = ?`, [namespace])
       .whereRaw(`command_id${identityCollation(trx)} = ?`, [commandId])
-      .where('state', 'pending')
+      .whereRaw(`${exactText(trx, 'state')} = 'pending'`)
       .update({ state: 'completed', result: serialized, updated_at: new Date().toISOString() })
   )
   if (updatedRowCount !== 1) {
@@ -385,6 +389,7 @@ interface ReservationInput<Payload, Authorization, Result> extends ClaimedRunInp
 > {
   context: OperationContext<Payload>
   table: string
+  postgresRelationId?: string
 }
 
 /**
@@ -588,7 +593,15 @@ class RequestDeduplicator {
         await this.#assertLive(frame)
         await assertPostgresReceiptTable(trx, postgresTable.schema, postgresTable.relationId)
       }
-      const outcome = await this.#reserveAndRun({ trx, frame, operation, input, context, table })
+      const outcome = await this.#reserveAndRun({
+        trx,
+        frame,
+        operation,
+        input,
+        context,
+        table,
+        postgresRelationId: postgresTable?.relationId,
+      })
       await this.#assertSettled(frame)
       this.#frames.advance(frame, 'releaseSavepoint')
       await trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
@@ -626,6 +639,7 @@ class RequestDeduplicator {
     input,
     context,
     table,
+    postgresRelationId,
   }: ReservationInput<Payload, Authorization, Result>): Promise<Outcome<Result>> {
     const { namespace, payloadHash, maxResultBytes } = input
     const writtenAt = new Date().toISOString()
@@ -674,7 +688,7 @@ class RequestDeduplicator {
           [input.requestIdentity.commandId, input.requestIdentity.requestKey]
         )
       if (matchingReceipts.length === 0) {
-        if (!isPostgres(trx)) throw new E_RECEIPT_SCHEMA()
+        if (!postgresRelationId) throw new E_RECEIPT_SCHEMA()
         // Prune may have committed between the losing insert and this lookup. A plain insert
         // re-arbitrates and lets PostgreSQL identify the conflicting index if the retry loses.
         const arbitration = `drg_${randomUUID().replaceAll('-', '')}`
@@ -687,7 +701,8 @@ class RequestDeduplicator {
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== '23505') throw error
           await trx.rawQuery(`ROLLBACK TO SAVEPOINT ${arbitration}`)
-          if (await isPostgresIdentityConflict(trx, error)) throw new E_RECEIPT_RETRY()
+          if (await isPostgresIdentityConflict(trx, postgresRelationId, error))
+            throw new E_RECEIPT_RETRY()
           throw new E_RECEIPT_SCHEMA()
         }
         await trx.rawQuery(`RELEASE SAVEPOINT ${arbitration}`)
@@ -914,8 +929,11 @@ class RequestDeduplicator {
     this.assertSupportedConnection(client)
     // Throws for an invalid Date, before any query.
     const cutoff = options.olderThan.toISOString()
-    const selectEligible = (query: DatabaseQueryBuilderContract) => {
-      void query.where('state', 'completed')
+    const selectEligible = (
+      trx: TransactionClientContract,
+      query: DatabaseQueryBuilderContract
+    ) => {
+      void query.whereRaw(`${exactText(trx, 'state')} = 'completed'`)
       // Stored timestamps have four-digit years. A year above 9999 is written "+YYYYYY", which sorts
       // before them as text, yet every stored receipt is older. (A year before 0 sorts first and
       // deletes nothing, which is also right.)
@@ -932,7 +950,7 @@ class RequestDeduplicator {
           const result = (await trx.rawQuery(
             `WITH batch AS (
                SELECT tableoid, ctid FROM ${table}
-               WHERE state = 'completed'${cutoffPredicate}
+               WHERE ${exactText(trx, 'state')} = 'completed'${cutoffPredicate}
                ORDER BY updated_at, id
                LIMIT ? FOR UPDATE
              )
@@ -945,6 +963,7 @@ class RequestDeduplicator {
           const deleted = result.rows.length
           if (deleted === PRUNE_BATCH_SIZE) return { deleted, exhausted: false }
           const remaining = await selectEligible(
+            trx,
             trx.from(receiptTableReference(trx, table)).select('id')
           ).first()
           return { deleted, exhausted: !remaining }
@@ -954,10 +973,11 @@ class RequestDeduplicator {
         // delete takes NULL-id rows directly. Otherwise each one would shorten a full batch and end
         // the run with eligible rows left.
         const selected = selectEligible(
+          trx,
           trx.from(receiptTableReference(trx, table)).select('id')
         ).limit(PRUNE_BATCH_SIZE)
         const deleted = Number(
-          await selectEligible(trx.from(receiptTableReference(trx, table)))
+          await selectEligible(trx, trx.from(receiptTableReference(trx, table)))
             .where((query) => void query.whereIn('id', selected).orWhereNull('id'))
             .delete()
         )
@@ -1000,11 +1020,10 @@ class RequestDeduplicator {
     }
     this.assertSupportedConnection(client)
     return this.#withLockedReceipts(client, async (trx, table) => {
-      const collation = identityCollation(trx)
       const deleted = await trx
         .from(receiptTableReference(trx, table))
-        .whereRaw(`id${collation} = ?`, [receiptId])
-        .whereRaw(`state${collation} = 'pending'`)
+        .whereRaw(`${exactText(trx, 'id')} = ?`, [receiptId])
+        .whereRaw(`${exactText(trx, 'state')} = 'pending'`)
         .whereNull('result')
         .delete()
       const count = Number(deleted)

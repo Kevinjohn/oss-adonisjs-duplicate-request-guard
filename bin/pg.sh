@@ -120,6 +120,7 @@ cleanup() {
   local result=$1
   trap - EXIT
   trap '' HUP INT TERM
+  pending_signal=''
   if [ -n "$child" ]; then stop_child; fi
   if [ -n "$create_output" ] && ! rm -f -- "$create_output"; then
     echo "Could not remove PostgreSQL create output for invocation $invocation_id" >&2

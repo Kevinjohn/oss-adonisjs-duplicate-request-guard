@@ -301,7 +301,7 @@ test.group('PostgreSQL driver contract without a server', () => {
         const { text } = statement
         if (failure === 'missing table' && text.includes('current_schemas(false)'))
           return result('SELECT')
-        if (failure === 'missing index' && text.includes('pg_catalog.pg_index'))
+        if (failure === 'missing index' && text.includes('AS identity_column'))
           return result('SELECT')
         const failureStatement = failure === '3B001' ? 'RELEASE SAVEPOINT' : 'LOCK TABLE'
         if (!failure.startsWith('missing') && text.startsWith(failureStatement))
