@@ -202,6 +202,7 @@ pending receipts. The diagnostic uses `updatedRowCount: 2` for any count above o
 
 ## Where to go next
 
+- **Documentation for main**: [guides and API overview](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/main/docs/README.md).
 - **User stories**: [user-stories/README.md](user-stories/README.md) — source-reviewed transaction
   boundaries, nested savepoints, replay authorisation and Mermaid diagrams.
 - **Transaction guide**: [Compose operations in a transaction](user-stories/US-GUARD-02-compose-transaction.md)

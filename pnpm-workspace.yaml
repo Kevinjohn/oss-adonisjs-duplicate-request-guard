@@ -10,3 +10,6 @@ overrides:
   # GHSA-c859-jr93-m5j4).
   test-exclude>glob: ^15.0.0
   minimatch@>=7.0.0 <11.0.8: ^11.0.8
+
+patchedDependencies:
+  typedoc@0.28.20: patches/typedoc@0.28.20.patch

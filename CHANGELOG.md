@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Add a local documentation site with generated TypeScript API pages and source Markdown link checks.
+
 ## 0.10.1 - 2026-12-07
 
 ### Changed

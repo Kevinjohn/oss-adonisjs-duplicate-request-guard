@@ -30,6 +30,19 @@ const formatterInputs = [
   /^package\.json$/,
 ]
 
+const isDocumentationInput = (path: string) =>
+  path.endsWith('.md') ||
+  /^(docs|\.vitepress|src|stubs|patches)\//.test(path) ||
+  [
+    ...dependencyFiles,
+    'bin/docs_check.ts',
+    'index.ts',
+    'configure.ts',
+    'typedoc.json',
+    'tsconfig.json',
+    '.github/workflows/docs.yml',
+  ].includes(path)
+
 const isSpec = (path: string) =>
   /^tests\/.+\.spec\.ts$/.test(path) && !path.startsWith('tests/fixtures/')
 const isAccountKitIntegration = (path: string) =>
@@ -41,11 +54,11 @@ const isLintable = (path: string) =>
 
 /** Files that cannot change the built package. */
 function isOutsidePackage(path: string): boolean {
-  return /^(tests|user-stories|\.github)\//.test(path) || /^[^/]+\.md$/.test(path)
+  return /^(docs|tests|user-stories|\.github)\//.test(path) || /^[^/]+\.md$/.test(path)
 }
 
 export interface PlanOptions {
-  /** Leave out every whole suite and the package build: one shared run covers them for a batch. */
+  /** Leave out whole suites and builds: one shared run covers them for a batch. */
   static?: boolean
 }
 
@@ -61,6 +74,7 @@ export function planChangedChecks(
   const standalonePaths = paths.filter((path) => !isAccountKitIntegration(path))
   const shouldRunFullSuite = specs.length < standalonePaths.length
   const packageChanged = standalonePaths.some((path) => !isOutsidePackage(path))
+  const docsChanged = paths.some(isDocumentationInput)
   const formatAll = paths.some((path) => formatterInputs.some((input) => input.test(path)))
 
   const buildCheckStep = (
@@ -116,6 +130,10 @@ export function planChangedChecks(
       'typecheck',
       ['pnpm', 'typecheck']
     ),
+    buildCheckStep(docsChanged, 'no documentation inputs changed', 'docs:check', [
+      'pnpm',
+      'docs:check',
+    ]),
     ...(!shouldRunFullSuite
       ? [specsOnly]
       : staticOnly
@@ -129,6 +147,10 @@ export function planChangedChecks(
             },
           ]),
     buildSuiteStep(packageChanged, 'no package source changed', 'build', ['pnpm', 'build']),
+    buildSuiteStep(docsChanged, 'no documentation inputs changed', 'docs:build', [
+      'pnpm',
+      'docs:build',
+    ]),
     ...(paths.some(isAccountKitIntegration)
       ? [
           {
