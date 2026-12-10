@@ -18,6 +18,7 @@ export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../
 export const fixtureRoot = join(repoRoot, 'tests/fixtures/release_consumer')
 export const fixtureFiles = [
   'consumer.ts',
+  'check_exit_codes.ts',
   'adonisrc.ts',
   'package.json',
   'pnpm-workspace.yaml',

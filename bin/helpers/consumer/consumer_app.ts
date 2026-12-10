@@ -5,8 +5,10 @@ import { join, sep } from 'node:path'
 // @ts-expect-error pg does not bundle declarations in this package's build dependencies.
 import pg from 'pg'
 import { stripVTControlCharacters } from 'node:util'
+import { checkExitCodes } from '../../../tests/fixtures/release_consumer/check_exit_codes.ts'
+import { runConsumerCheck } from './diagnostics.ts'
 import { copyFixture } from './fixture.ts'
-import { runCommand } from './harness.ts'
+import { ConsumerCommandError, runCommand } from './harness.ts'
 import {
   type Database,
   type Profile,
@@ -112,11 +114,13 @@ async function inspectInstalledPackage(appRoot: string, archive: string) {
     entry.startsWith('@kevinjohn+adonisjs-request-deduplication@')
   )
   assert.equal(copies.length, 1, `Expected one installed package copy; found ${copies.length}`)
-  const archiveListing = await runCommand({
-    command: 'tar',
-    args: ['-tzf', archive],
-    cwd: appRoot,
-  })
+  const archiveListing = await runConsumerCheck('list packed archive files', () =>
+    runCommand({
+      command: 'tar',
+      args: ['-tzf', archive],
+      cwd: appRoot,
+    })
+  )
   const archiveFiles = archiveListing.split('\n').filter(Boolean)
   assert.ok(archiveFiles.includes('package/build/index.js'))
   assert.ok(archiveFiles.includes('package/build/index.d.ts'))
@@ -183,12 +187,14 @@ assert.throws(() => import.meta.resolve('@adonisjs/assembler', candidateContext)
   code: 'ERR_MODULE_NOT_FOUND',
 })
 `
-  await writeFile(join(appRoot, 'verify_resolution.mjs'), resolutionCheck)
-  await runCommand({
-    command: process.execPath,
-    args: ['--experimental-import-meta-resolve', 'verify_resolution.mjs'],
-    cwd: appRoot,
-    environment,
+  await runConsumerCheck('verify installed peer resolution', async () => {
+    await writeFile(join(appRoot, 'verify_resolution.mjs'), resolutionCheck)
+    await runCommand({
+      command: process.execPath,
+      args: ['--experimental-import-meta-resolve', 'verify_resolution.mjs'],
+      cwd: appRoot,
+      environment,
+    })
   })
   console.log('Host and candidate peer versions match the declared ranges.')
 
@@ -198,25 +204,64 @@ assert.throws(() => import.meta.resolve('@adonisjs/assembler', candidateContext)
   ] as const
   for (const [name, version] of compilers) {
     const compiler = `node_modules/${name}/bin/tsc`
-    const actualOutput = await runCommand({
-      command: process.execPath,
-      args: [compiler, '--version'],
-      cwd: appRoot,
-      environment,
+    await runConsumerCheck(`verify TypeScript ${version} version`, async () => {
+      const actualOutput = await runCommand({
+        command: process.execPath,
+        args: [compiler, '--version'],
+        cwd: appRoot,
+        environment,
+      })
+      const actual = actualOutput.trim()
+      if (version === '6.x') {
+        assert.match(actual, /^Version 6\.\d+\.\d+$/)
+      } else {
+        assert.equal(actual, `Version ${version}`)
+      }
     })
-    const actual = actualOutput.trim()
-    if (version === '6.x') {
-      assert.match(actual, /^Version 6\.\d+\.\d+$/)
-    } else {
-      assert.equal(actual, `Version ${version}`)
-    }
-    await runCommand({
-      command: process.execPath,
-      args: [compiler, '--noEmit'],
-      cwd: appRoot,
-      environment,
-    })
+    await runConsumerCheck(`typecheck with TypeScript ${version}`, () =>
+      runCommand({
+        command: process.execPath,
+        args: [compiler, '--noEmit'],
+        cwd: appRoot,
+        environment,
+      })
+    )
   }
+}
+
+async function verifyConsumerRuntime(
+  appRoot: string,
+  database: Database,
+  environment: NodeJS.ProcessEnv
+) {
+  const output = await runConsumerCheck(
+    (error) => {
+      if (error instanceof ConsumerCommandError) {
+        const check = Object.entries(checkExitCodes).find(([, status]) => status === error.status)
+        if (check) return check[0]
+      }
+      return 'run consumer application'
+    },
+    () =>
+      runCommand({
+        command: process.execPath,
+        args: ['--import=@poppinss/ts-exec', 'consumer.ts', '--diagnostic-exit-codes'],
+        cwd: appRoot,
+        environment,
+      }),
+    database
+  )
+  await runConsumerCheck(
+    'verify consumer runtime completion',
+    () =>
+      assert.match(
+        stripVTControlCharacters(output),
+        database === 'pg'
+          ? /Packed consumer PostgreSQL migration and runtime checks passed\./
+          : /Packed consumer SQLite migration and runtime checks passed\./
+      ),
+    database
+  )
 }
 
 async function runConsumerDatabase(
@@ -239,43 +284,41 @@ async function runConsumerDatabase(
   try {
     if (database === 'pg' && schema) {
       schemaMayExist = true
-      await withPostgresAdmin(environment, async (client) => {
-        await client.query('BEGIN')
-        try {
-          await client.query(`CREATE SCHEMA "${schema}"`)
-          await client.query(`COMMENT ON SCHEMA "${schema}" IS '${postgresOwner}'`)
-          await client.query('COMMIT')
-        } catch (error) {
-          await client.query('ROLLBACK').catch(() => undefined)
-          throw error
-        }
-      })
-    }
-    const output = stripVTControlCharacters(
-      await runCommand({
-        command: process.execPath,
-        args: ['--import=@poppinss/ts-exec', 'consumer.ts'],
-        cwd: appRoot,
-        environment,
-      })
-    )
-    assert.match(
-      output,
-      database === 'pg'
-        ? /Packed consumer PostgreSQL migration and runtime checks passed\./
-        : /Packed consumer SQLite migration and runtime checks passed\./
-    )
-    if (database === 'pg' && schema) {
-      const result = await withPostgresAdmin(environment, (client) =>
-        client.query(
-          'SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2',
-          [schema, 'request_receipts']
-        )
+      await runConsumerCheck(
+        'create PostgreSQL consumer schema',
+        () =>
+          withPostgresAdmin(environment, async (client) => {
+            await client.query('BEGIN')
+            try {
+              await client.query(`CREATE SCHEMA "${schema}"`)
+              await client.query(`COMMENT ON SCHEMA "${schema}" IS '${postgresOwner}'`)
+              await client.query('COMMIT')
+            } catch (error) {
+              await client.query('ROLLBACK').catch(() => undefined)
+              throw error
+            }
+          }),
+        database
       )
-      assert.equal(
-        result.rowCount,
-        1,
-        'Expected the consumer migration table in the parent-owned schema'
+    }
+    await verifyConsumerRuntime(appRoot, database, environment)
+    if (database === 'pg' && schema) {
+      await runConsumerCheck(
+        'verify migration in PostgreSQL consumer schema',
+        async () => {
+          const result = await withPostgresAdmin(environment, (client) =>
+            client.query(
+              'SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2',
+              [schema, 'request_receipts']
+            )
+          )
+          assert.equal(
+            result.rowCount,
+            1,
+            'Expected the consumer migration table in the parent-owned schema'
+          )
+        },
+        database
       )
     }
     console.log(`Installed consumer passed (${profile}, ${database})`)
@@ -284,15 +327,23 @@ async function runConsumerDatabase(
   }
   if (schemaMayExist && schema) {
     try {
-      await withPostgresAdmin(environment, async (client) => {
-        const owner = await client.query(
-          "SELECT obj_description(oid, 'pg_namespace') AS owner FROM pg_namespace WHERE nspname = $1",
-          [schema]
-        )
-        if (owner.rows[0] && (owner.rows[0] as { owner: string | null }).owner === postgresOwner) {
-          await client.query(`DROP SCHEMA "${schema}" CASCADE`)
-        }
-      })
+      await runConsumerCheck(
+        'remove PostgreSQL consumer schema',
+        () =>
+          withPostgresAdmin(environment, async (client) => {
+            const owner = await client.query(
+              "SELECT obj_description(oid, 'pg_namespace') AS owner FROM pg_namespace WHERE nspname = $1",
+              [schema]
+            )
+            if (
+              owner.rows[0] &&
+              (owner.rows[0] as { owner: string | null }).owner === postgresOwner
+            ) {
+              await client.query(`DROP SCHEMA "${schema}" CASCADE`)
+            }
+          }),
+        database
+      )
     } catch (error) {
       failure = failure
         ? new AggregateError(
@@ -312,9 +363,13 @@ export async function runConsumerApp(
   managedPostgresPassword?: string
 ) {
   const appRoot = join(tempRoot, profile)
-  await copyFixture(fixtureRoot, appRoot)
-  await installPackedPackage(appRoot, archive, profile)
-  const installed = await inspectInstalledPackage(appRoot, archive)
+  await runConsumerCheck('copy consumer fixture', () => copyFixture(fixtureRoot, appRoot))
+  await runConsumerCheck('install candidate in consumer', () =>
+    installPackedPackage(appRoot, archive, profile)
+  )
+  const installed = await runConsumerCheck('verify packed exports and installed package', () =>
+    inspectInstalledPackage(appRoot, archive)
+  )
   const environment = readConsumerEnvironment(appRoot, 'sqlite', baseEnvironment)
   await verifyPeerResolution(appRoot, environment, profile)
   for (const database of databases) {

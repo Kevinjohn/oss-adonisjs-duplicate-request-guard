@@ -8,8 +8,6 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process'
-import { relative } from 'node:path'
-import { repoRoot } from './settings.ts'
 
 const signalExitCodes = { SIGINT: 130, SIGTERM: 143 } as const
 let interruptedBy: keyof typeof signalExitCodes | undefined
@@ -123,6 +121,20 @@ export type CommandOutcome = {
   cleanupError?: unknown
 }
 
+/** An outcome that is safe to log without the command, arguments, or underlying error. */
+export class ConsumerCommandError extends Error {
+  constructor(
+    readonly status: number | null,
+    signal: NodeJS.Signals | null,
+    reason?: 'timeout or output limit' | 'could not confirm process-group cleanup'
+  ) {
+    super(
+      reason ??
+        (status !== null ? `exit ${status}` : signal ? `signal ${signal}` : 'could not start')
+    )
+  }
+}
+
 /** Run one bounded command without logging potentially sensitive child output. */
 export async function runCommandOutcome({
   command,
@@ -134,12 +146,10 @@ export async function runCommandOutcome({
   terminationGraceMs = 5_000,
   captureStderr = false,
 }: CommandOptions): Promise<CommandOutcome> {
-  const label = `${command} ${args.join(' ')}`
   const stopIfInterrupted = () => {
-    if (interruptedBy && !cleanup) throw new Error(`${label} interrupted by ${interruptedBy}`)
+    if (interruptedBy && !cleanup) throw new ConsumerCommandError(null, interruptedBy)
   }
   stopIfInterrupted()
-  console.log(`\n[${relative(repoRoot, cwd) || '.'}] $ ${label}`)
   let timedOut = false
   const result = await new Promise<CommandOutcome>((resolve) => {
     const child = spawn(command, args, {
@@ -199,17 +209,11 @@ export async function runCommandOutcome({
     })
   })
   if (result.cleanupError) {
-    throw new AggregateError(
-      [result.cleanupError],
-      `${label} could not confirm process-group cleanup`
-    )
+    throw new ConsumerCommandError(null, null, 'could not confirm process-group cleanup')
   }
   stopIfInterrupted()
   if (timedOut) {
-    throw new Error(
-      `${label} failed (${result.status ?? 'could not start'}${result.signal ? `, ${result.signal}` : ''}${timedOut ? ', timeout or output limit' : ''})`,
-      { cause: result.error }
-    )
+    throw new ConsumerCommandError(null, null, 'timeout or output limit')
   }
   return result
 }
@@ -218,11 +222,7 @@ export async function runCommandOutcome({
 export async function runCommand(options: CommandOptions): Promise<string> {
   const result = await runCommandOutcome(options)
   if (result.error || result.status !== 0) {
-    const label = `${options.command} ${options.args.join(' ')}`
-    throw new Error(
-      `${label} failed (${result.status ?? 'could not start'}${result.signal ? `, ${result.signal}` : ''})`,
-      { cause: result.error }
-    )
+    throw new ConsumerCommandError(result.status, result.signal)
   }
   return result.stdout
 }

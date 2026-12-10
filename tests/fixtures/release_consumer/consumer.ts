@@ -11,6 +11,24 @@ import {
 } from '@kevinjohn/adonisjs-request-deduplication'
 import type { Operation as SubpathOperation } from '@kevinjohn/adonisjs-request-deduplication/types'
 import { execute as executeOld, type Operation as OldOperation } from 'old-duplicate-request-guard'
+import { checkExitCodes } from './check_exit_codes.ts'
+
+class FixtureCheckError extends Error {
+  constructor(
+    readonly check: keyof typeof checkExitCodes,
+    cause: unknown
+  ) {
+    super(check, { cause })
+  }
+}
+
+async function runCheck<T>(check: keyof typeof checkExitCodes, action: () => T | Promise<T>) {
+  try {
+    return await action()
+  } catch (error) {
+    throw new FixtureCheckError(check, error)
+  }
+}
 
 // Compile against both archives' declarations. An inferred parser result must reach work and
 // an inferred operation result must reach the caller without falling back to any.
@@ -60,77 +78,95 @@ export async function verifyInference(
 }
 
 const root = new URL('./', import.meta.url)
-const packageName = '@kevinjohn/adonisjs-request-deduplication'
-const ignitor = new IgnitorFactory()
-  .withCoreProviders()
-  .withCoreConfig()
-  .merge({ rcFileContents: { providers: [], commands: [async () => new ListLoader([Configure])] } })
-  .create(root, { importer: (specifier) => import(specifier) })
 const migrations = new URL('database/migrations/', root)
-await ignitor.ace().handle(['configure', packageName])
-const files = await readdir(migrations)
-assert.equal(files.length, 1)
-const published = await readFile(new URL(files[0], migrations), 'utf8')
-await ignitor.ace().handle(['configure', packageName])
-assert.deepEqual(await readdir(migrations), files)
-assert.equal(await readFile(new URL(files[0], migrations), 'utf8'), published)
 
-const clientType = process.env.DB_CLIENT
-assert.ok(
-  clientType === 'pg' || clientType === 'better-sqlite3',
-  'DB_CLIENT must select PostgreSQL or SQLite'
-)
-const postgres = clientType === 'pg'
-const schema = process.env.DB_SCHEMA
-if (postgres) assert.ok(schema && /^consumer_[a-f0-9]{32}$/.test(schema))
-const app = new IgnitorFactory()
-  .withCoreProviders()
-  .withCoreConfig()
-  .merge({
-    rcFileContents: { providers: [() => import('@adonisjs/lucid/database_provider')] },
-    config: {
-      database: {
-        connection: 'test',
-        connections: {
-          test: postgres
-            ? {
-                client: 'pg',
-                connection: {
-                  host: process.env.DB_HOST,
-                  port: Number(process.env.DB_PORT),
-                  user: process.env.DB_USER,
-                  password: process.env.DB_PASSWORD,
-                  database: process.env.DB_DATABASE,
-                  options: '-c statement_timeout=30000 -c lock_timeout=5000',
-                },
-                searchPath: [schema],
-              }
-            : { client: 'better-sqlite3', connection: { filename: ':memory:' } },
+async function runConsumer() {
+  const migrationFile = await runCheck('publish migration via configure', async () => {
+    const packageName = '@kevinjohn/adonisjs-request-deduplication'
+    const ignitor = new IgnitorFactory()
+      .withCoreProviders()
+      .withCoreConfig()
+      .merge({
+        rcFileContents: { providers: [], commands: [async () => new ListLoader([Configure])] },
+      })
+      .create(root, { importer: (specifier) => import(specifier) })
+    await ignitor.ace().handle(['configure', packageName])
+    const files = await readdir(migrations)
+    assert.equal(files.length, 1)
+    const published = await readFile(new URL(files[0], migrations), 'utf8')
+    await ignitor.ace().handle(['configure', packageName])
+    assert.deepEqual(await readdir(migrations), files)
+    assert.equal(await readFile(new URL(files[0], migrations), 'utf8'), published)
+
+    return files[0]
+  })
+  const clientType = process.env.DB_CLIENT
+  assert.ok(
+    clientType === 'pg' || clientType === 'better-sqlite3',
+    'DB_CLIENT must select PostgreSQL or SQLite'
+  )
+  const postgres = clientType === 'pg'
+  const schema = process.env.DB_SCHEMA
+  if (postgres) assert.ok(schema && /^consumer_[a-f0-9]{32}$/.test(schema))
+  const app = new IgnitorFactory()
+    .withCoreProviders()
+    .withCoreConfig()
+    .merge({
+      rcFileContents: { providers: [() => import('@adonisjs/lucid/database_provider')] },
+      config: {
+        database: {
+          connection: 'test',
+          connections: {
+            test: postgres
+              ? {
+                  client: 'pg',
+                  connection: {
+                    host: process.env.DB_HOST,
+                    port: Number(process.env.DB_PORT),
+                    user: process.env.DB_USER,
+                    password: process.env.DB_PASSWORD,
+                    database: process.env.DB_DATABASE,
+                    options: '-c statement_timeout=30000 -c lock_timeout=5000',
+                  },
+                  searchPath: [schema],
+                }
+              : { client: 'better-sqlite3', connection: { filename: ':memory:' } },
+          },
         },
       },
-    },
-  })
-  .create(root, { importer: (specifier) => import(specifier) })
-  .createApp('test')
-await app.init()
-try {
-  await app.boot()
-  assert.ok(app.isBooted)
-  const { default: db } = await import('@adonisjs/lucid/services/db')
-  const client = db.connection()
-  if (postgres) {
-    const version = await client.rawQuery('SHOW server_version_num')
-    const major = Math.floor(Number(version.rows[0].server_version_num) / 10_000)
-    assert.equal(major, 16, `The PostgreSQL consumer gate needs PostgreSQL 16; found ${major}`)
-    const currentSchema = await client.rawQuery('SELECT current_schema() AS name')
-    assert.equal(
-      currentSchema.rows[0].name,
-      schema,
-      'The Lucid migration connection must select the parent-owned schema before DDL'
-    )
+    })
+    .create(root, { importer: (specifier) => import(specifier) })
+    .createApp('test')
+  await runCheck('boot consumer application', () => app.init())
+  try {
+    const client = await runCheck('boot consumer application', async () => {
+      await app.boot()
+      assert.ok(app.isBooted)
+      const { default: db } = await import('@adonisjs/lucid/services/db')
+      return db.connection()
+    })
+    await runCheck('run published migration', async () => {
+      if (postgres) {
+        const version = await client.rawQuery('SHOW server_version_num')
+        const major = Math.floor(Number(version.rows[0].server_version_num) / 10_000)
+        assert.equal(major, 16, `The PostgreSQL consumer gate needs PostgreSQL 16; found ${major}`)
+        const currentSchema = await client.rawQuery('SELECT current_schema() AS name')
+        assert.equal(
+          currentSchema.rows[0].name,
+          schema,
+          'The Lucid migration connection must select the parent-owned schema before DDL'
+        )
+      }
+      const { default: Migration } = await import(new URL(migrationFile, migrations).href)
+      await new Migration(client, 'receipts', false).execUp()
+    })
+    await runCheck('verify receipt replay', () => verifyReplay(client, postgres))
+  } finally {
+    await runCheck('terminate consumer application', () => app.terminate())
   }
-  const { default: Migration } = await import(new URL(files[0], migrations).href)
-  await new Migration(client, 'receipts', false).execUp()
+}
+
+async function verifyReplay(client: QueryClientContract, postgres: boolean) {
   let fresh = 0
   let access = 0
   let replay = 0
@@ -221,6 +257,12 @@ try {
     assert.equal((await client.from('request_receipts')).length, 2)
     console.log('Packed consumer SQLite migration and runtime checks passed.')
   }
-} finally {
-  await app.terminate()
+}
+
+try {
+  await runConsumer()
+} catch (error) {
+  if (!(error instanceof FixtureCheckError)) throw error
+  if (!process.argv.includes('--diagnostic-exit-codes')) throw error.cause
+  process.exitCode = checkExitCodes[error.check]
 }
