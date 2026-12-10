@@ -26,6 +26,10 @@ receipt table and both required unique indexes before callbacks run. SQLite inde
 collation. PostgreSQL indexes use deterministic text comparison and standard btree equality on
 `(operation, command_id)` and `(operation, request_key)`.
 
+Ordinary PostgreSQL table inheritance is rejected because parent unique indexes do not cover rows
+stored in ordinary child tables. Declarative partitions remain supported when the parent and its
+partitions satisfy the required constraints and index checks.
+
 When upgrading an older PostgreSQL table created with `varchar(255)` columns, convert all four
 identity columns before using identities over 255 characters or configuring a byte limit above 255.
 Run this in a Lucid migration; PostgreSQL rebuilds the affected indexes during the type changes:

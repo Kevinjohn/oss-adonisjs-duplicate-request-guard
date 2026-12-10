@@ -31,13 +31,13 @@ export async function resolvePostgresReceiptTable(
     // while ordinary schema changes must wait until the transaction ends.
     await trx.rawQuery(`LOCK TABLE ${table} IN ROW EXCLUSIVE MODE`)
     const { rows: incompatiblePartitions } = (await trx.rawQuery(
-      `WITH RECURSIVE receipt_relations(oid) AS (
-         SELECT relation.oid
+      `WITH RECURSIVE receipt_relations(oid, is_root) AS (
+         SELECT relation.oid, true
          FROM pg_catalog.pg_class AS relation
          JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = relation.relnamespace
          WHERE namespace.nspname = ? AND relation.relname = 'request_receipts'
          UNION ALL
-         SELECT inheritance.inhrelid
+         SELECT inheritance.inhrelid, false
          FROM pg_catalog.pg_inherits AS inheritance
          JOIN receipt_relations AS parent ON parent.oid = inheritance.inhparent
        )
@@ -45,6 +45,7 @@ export async function resolvePostgresReceiptTable(
        FROM receipt_relations
        JOIN pg_catalog.pg_class AS relation ON relation.oid = receipt_relations.oid
        WHERE relation.relkind NOT IN ('r', 'p') OR relation.relpersistence <> 'p'
+         OR (NOT receipt_relations.is_root AND NOT relation.relispartition)
        LIMIT 1`,
       [schema]
     )) as { rows: { oid: number }[] }

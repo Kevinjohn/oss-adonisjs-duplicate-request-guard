@@ -74,6 +74,46 @@ if (postgresEnabled) {
       assert.equal(await code(guard.execute(client, basicOperation, input)), 'E_RECEIPT_SCHEMA')
     })
 
+    test('rejects ordinary inherited receipt rows before authorizing a replay', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      let accessCalls = 0
+      let workCalls = 0
+      const guarded: Operation<{ body: string }, undefined, { body: string }> = {
+        ...basicOperation,
+        authorizeAccess: () => {
+          accessCalls++
+        },
+        work: async ({ trx, payload }) => {
+          workCalls++
+          await trx.table('notes').insert({ scope_id: 's1', body: payload.body })
+          return { body: payload.body }
+        },
+      }
+      const input = makeOperationInput(1)
+      assert.propertyVal(await guard.execute(client, guarded, input), 'replayed', false)
+      assert.equal(accessCalls, 1)
+      assert.equal(workCalls, 1)
+
+      await client.rawQuery(
+        'CREATE TABLE request_receipts_inherited () INHERITS (request_receipts)'
+      )
+      await client.rawQuery(
+        `INSERT INTO request_receipts_inherited
+         SELECT * FROM ONLY request_receipts WHERE command_id = ?`,
+        [input.requestIdentity.commandId]
+      )
+      await client.rawQuery('DELETE FROM ONLY request_receipts WHERE command_id = ?', [
+        input.requestIdentity.commandId,
+      ])
+
+      assert.equal(await code(guard.execute(client, guarded, input)), 'E_RECEIPT_SCHEMA')
+      assert.equal(accessCalls, 1)
+      assert.equal(workCalls, 1)
+      assert.equal(await countRows(client, 'notes'), 1)
+    })
+
     test('competing PostgreSQL pruners do not skip eligible rows across full batches', async ({
       assert,
     }) => {
