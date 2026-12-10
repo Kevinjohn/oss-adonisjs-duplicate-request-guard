@@ -17,3 +17,25 @@ test('a timed-out child that ignores TERM is killed after the grace period', asy
   )
   assert.isBelow(Date.now() - started, 2_000)
 })
+
+test('a descendant with independent stdio is reaped after its parent exits on TERM', async ({
+  assert,
+}) => {
+  const started = Date.now()
+  await assert.rejects(
+    () =>
+      runCommand({
+        command: process.execPath,
+        args: [
+          '-e',
+          "const { spawn } = require('node:child_process'); spawn(process.execPath, ['-e', \"process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)\"], { stdio: 'ignore' }); setInterval(() => {}, 1000)",
+        ],
+        cwd: repoRoot,
+        timeoutMs: 400,
+        terminationGraceMs: 100,
+      }),
+    /timeout or output limit/
+  )
+  assert.isAtLeast(Date.now() - started, 480)
+  assert.isBelow(Date.now() - started, 2_000)
+})

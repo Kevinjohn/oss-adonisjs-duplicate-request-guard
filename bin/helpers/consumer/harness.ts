@@ -14,9 +14,31 @@ import { repoRoot } from './settings.ts'
 const signalExitCodes = { SIGINT: 130, SIGTERM: 143 } as const
 let interruptedBy: keyof typeof signalExitCodes | undefined
 const activeChildren = new Set<ChildProcess>()
+const activeTerminations = new Map<ChildProcess, Promise<void>>()
 
-async function terminateChild(child: ChildProcess, graceMs = 5_000) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
+function hasProcessGroup(groupId: number) {
+  try {
+    process.kill(-groupId, 0)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EPERM') return true
+    if (code === 'ESRCH') return false
+    throw error
+  }
+}
+
+async function waitForProcessGroupExit(groupId: number, timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (!hasProcessGroup(groupId)) return true
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  }
+  return !hasProcessGroup(groupId)
+}
+
+async function terminateOwnedChild(child: ChildProcess, graceMs: number) {
+  if (!child.pid) return
   const signalGroup = (signal: NodeJS.Signals) => {
     try {
       if (process.platform !== 'win32') process.kill(-child.pid!, signal)
@@ -25,16 +47,35 @@ async function terminateChild(child: ChildProcess, graceMs = 5_000) {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
     }
   }
+  if (process.platform !== 'win32' && !hasProcessGroup(child.pid)) return
+  if (process.platform === 'win32' && (child.exitCode !== null || child.signalCode !== null)) return
   signalGroup('SIGTERM')
-  let deadline: NodeJS.Timeout | undefined
-  const stopped = await Promise.race([
-    new Promise<boolean>((resolve) => child.once('close', () => resolve(true))),
-    new Promise<boolean>((resolve) => {
-      deadline = setTimeout(() => resolve(false), graceMs)
-    }),
-  ])
-  if (deadline) clearTimeout(deadline)
-  if (!stopped) signalGroup('SIGKILL')
+  const stopped =
+    process.platform === 'win32'
+      ? await Promise.race([
+          new Promise<boolean>((resolve) => child.once('close', () => resolve(true))),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), graceMs)),
+        ])
+      : await waitForProcessGroupExit(child.pid, graceMs)
+  if (stopped) return
+  signalGroup('SIGKILL')
+  const reaped =
+    process.platform === 'win32'
+      ? await Promise.race([
+          new Promise<boolean>((resolve) => child.once('close', () => resolve(true))),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+        ])
+      : await waitForProcessGroupExit(child.pid, 5_000)
+  if (!reaped) throw new Error('The owned child process group did not exit after SIGKILL.')
+}
+
+function terminateChild(child: ChildProcess, graceMs = 5_000) {
+  const existing = activeTerminations.get(child)
+  if (existing) return existing
+  const termination = terminateOwnedChild(child, graceMs)
+  activeTerminations.set(child, termination)
+  void termination.catch(() => undefined)
+  return termination
 }
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -87,6 +128,7 @@ export async function runCommand({
     signal: NodeJS.Signals | null
     stdout: string
     error?: Error
+    cleanupError?: unknown
   }>((resolve) => {
     const child = spawn(command, args, {
       cwd,
@@ -116,13 +158,32 @@ export async function runCommand({
     })
     child.once('close', (status, signal) => {
       clearTimeout(timer)
-      activeChildren.delete(child)
-      resolve({ status, signal, stdout })
+      const termination = activeTerminations.get(child)
+      if (!termination) {
+        activeChildren.delete(child)
+        resolve({ status, signal, stdout })
+        return
+      }
+      void termination.then(
+        () => {
+          activeTerminations.delete(child)
+          activeChildren.delete(child)
+          resolve({ status, signal, stdout })
+        },
+        (cleanupError: unknown) => {
+          activeTerminations.delete(child)
+          activeChildren.delete(child)
+          resolve({ status, signal, stdout, cleanupError })
+        }
+      )
     })
   })
-  // Shell scripts that trap a terminal signal exit with 128 plus its number.
-  if (result.signal === 'SIGINT' || result.status === 130) interruptedBy ??= 'SIGINT'
-  if (result.signal === 'SIGTERM' || result.status === 143) interruptedBy ??= 'SIGTERM'
+  if (result.cleanupError) {
+    throw new AggregateError(
+      [result.cleanupError],
+      `${label} could not confirm process-group cleanup`
+    )
+  }
   stopIfInterrupted()
   if (result.error || result.status !== 0) {
     throw new Error(
