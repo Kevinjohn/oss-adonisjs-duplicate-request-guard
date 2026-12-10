@@ -7,7 +7,7 @@ installation, operation callbacks, receipt transactions, replay visibility, main
 
 - [Getting started](guide/getting-started.md): install the release and publish the receipt migration.
 - [Transactions and retries](guide/transactions.md): choose `execute` or `executeIn` and handle retries.
-- [Receipt lifecycle](reference/README.md): schema, replay rules, limits and maintenance.
+- [Receipt lifecycle](reference/): schema, replay rules, limits and maintenance.
 - [Operation contract](reference/operation-contract.md): callbacks, authorization and exact replay policy.
 - [Error reference](reference/errors.md): package error codes and their failure conditions.
 - [Generated API](reference/api/): exported TypeScript contracts.

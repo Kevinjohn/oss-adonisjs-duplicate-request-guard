@@ -62,5 +62,5 @@ the stored result with `replayed: true`; it does not insert another note. Keep t
 actor, scope, payload and both identity values stable for a retry. The hash includes the scope and
 canonical JSON payload. Reusing an identity with a different payload or scope conflicts.
 
-See the [receipt lifecycle](../reference/README.md) for visibility-sensitive replays, transaction
+See the [receipt lifecycle](../reference/) for visibility-sensitive replays, transaction
 composition, callback retry safety and retention.

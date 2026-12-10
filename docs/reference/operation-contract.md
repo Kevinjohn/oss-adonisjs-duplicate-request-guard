@@ -82,4 +82,4 @@ positive safe integer byte limits for identity, payload and result data; keep th
 across retries.
 
 See the [generated API](api/src/types/type-aliases/Operation.md) for the exported types and the
-[receipt lifecycle](README.md) for callback ordering, transaction behavior and stored-result rules.
+[receipt lifecycle](./) for callback ordering, transaction behavior and stored-result rules.

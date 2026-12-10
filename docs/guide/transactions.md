@@ -1,8 +1,11 @@
 # Transactions and retries
 
 The guard stores the receipt in the same SQLite transaction as the application write. A completed
-receipt and its work therefore commit or roll back together when using `execute`. If the operation
-fails, its savepoint is rolled back and no new receipt remains, so the caller can retry.
+receipt and its work therefore commit or roll back together when using `execute`. For ordinary
+operation failures, the guard attempts to roll back its savepoint before surfacing the error. Cleanup
+can fail, and the transaction may already be lost, so do not assume every rejected call leaves the
+outer transaction usable. See the [receipt lifecycle transaction notes](../reference/#schema-and-transactions)
+for savepoint cleanup and lost-transaction boundaries.
 
 ## Let the guard own the transaction
 

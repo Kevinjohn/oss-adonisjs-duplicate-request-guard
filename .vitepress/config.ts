@@ -11,7 +11,7 @@ export default defineConfig({
   base: '/oss-adonisjs-duplicate-request-guard/',
   cleanUrls: true,
   lastUpdated: true,
-  rewrites: { 'README.md': 'index.md' },
+  rewrites: { 'README.md': 'index.md', 'reference/README.md': 'reference/index.md' },
   markdown: { config: registerGitHubLinkRewriter },
   transformPageData(pageData) {
     if (pageData.relativePath.startsWith('reference/api/')) pageData.frontmatter.editLink = false
