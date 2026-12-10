@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import pg from 'pg'
 import { readdir, readFile } from 'node:fs/promises'
 import { ListLoader } from '@adonisjs/core/ace'
 import Configure from '@adonisjs/core/commands/configure'
@@ -83,6 +84,15 @@ assert.equal(await readFile(new URL(files[0], migrations), 'utf8'), published)
 const app = new AppFactory().create(root, () => {})
 const postgres = process.env.DB_CLIENT === 'pg'
 const schema = `consumer_${randomUUID().replaceAll('-', '')}`
+const postgresClient = postgres
+  ? new pg.Client({
+      host: process.env.DB_HOST,
+      port: Number(process.env.DB_PORT),
+      user: process.env.DB_USER,
+      password: process.env.DB_PASSWORD,
+      database: process.env.DB_DATABASE,
+    })
+  : undefined
 const db = new Database(
   {
     connection: 'test',
@@ -105,9 +115,17 @@ const db = new Database(
   new LoggerFactory().create(),
   new Emitter(app)
 )
-const client = db.connection()
+let schemaCreated = false
 try {
-  if (postgres) await client.rawQuery(`CREATE SCHEMA ${schema}`)
+  if (postgresClient) {
+    await postgresClient.connect()
+    const { rows } = await postgresClient.query('SHOW server_version_num')
+    const major = Math.floor(Number(rows[0].server_version_num) / 10_000)
+    assert.equal(major, 16, `The PostgreSQL consumer gate needs PostgreSQL 16; found ${major}`)
+    await postgresClient.query(`CREATE SCHEMA "${schema}"`)
+    schemaCreated = true
+  }
+  const client = db.connection()
   const { default: Migration } = await import(new URL(files[0], migrations).href)
   await new Migration(client, 'receipts', false).execUp()
   let fresh = 0
@@ -176,7 +194,7 @@ try {
     })
     assert.equal((await client.from('request_receipts')).length, 2)
     console.log(
-      'Packed PostgreSQL candidate configured, migrated, executed, replayed and recovered from failed authorization.'
+      'Packed consumer migrated, executed, replayed and recovered from failed authorization.'
     )
   } else {
     const initial = await executeOld(client, oldOperation, {
@@ -200,14 +218,18 @@ try {
     assert.equal(replay, 1)
     assert.equal(fresh, 2)
     assert.equal((await client.from('request_receipts')).length, 2)
-    console.log(
-      'Packed candidate configured twice, ran its migration and replayed a v0.1.3 receipt.'
-    )
+    console.log('Packed consumer migrated, executed and replayed a receipt.')
   }
 } finally {
   try {
-    if (postgres) await client.rawQuery(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
-  } finally {
     await db.manager.closeAll()
+  } finally {
+    try {
+      if (postgresClient && schemaCreated) {
+        await postgresClient.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
+      }
+    } finally {
+      await postgresClient?.end()
+    }
   }
 }
