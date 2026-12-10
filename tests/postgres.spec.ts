@@ -1,6 +1,7 @@
 import { test } from '@japa/runner'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { requestDeduplicator, type Operation } from '../index.ts'
+import { acquireBoundDriverConnection } from '../src/connection_watcher.ts'
 import {
   countRows,
   loadMigration,
@@ -114,6 +115,190 @@ if (postgresEnabled) {
       assert.equal(await countRows(client, 'notes'), 1)
     })
 
+    for (const change of ['inheritance', 'schema rename'] as const) {
+      test(`refuses a receipt table changed during authorization by ${change}`, async ({
+        assert,
+      }) => {
+        const { client, schema } = await createPostgresDatabase()
+        const input = makeOperationInput(1)
+        const replacement = `${schema}_replacement`
+        const displaced = `${schema}_displaced`
+        const access = makeSignal()
+        const continueAccess = makeSignal()
+        let workCalls = 0
+
+        await guard.execute(client, basicOperation, input)
+        if (change === 'inheritance') {
+          await client.rawQuery(
+            'CREATE TABLE detached_receipts (LIKE request_receipts INCLUDING ALL)'
+          )
+          await client.rawQuery('INSERT INTO detached_receipts SELECT * FROM request_receipts')
+          await client.rawQuery('DELETE FROM request_receipts')
+        } else {
+          await client.rawQuery(`CREATE SCHEMA ${replacement}`)
+          await client.rawQuery(
+            `CREATE TABLE ${replacement}.request_receipts (LIKE request_receipts)`
+          )
+        }
+        let changed = false
+        const pending = client.transaction(async (trx) =>
+          guard.executeIn(
+            trx,
+            {
+              ...basicOperation,
+              authorizeAccess: async () => {
+                access.fire()
+                await continueAccess.fired
+              },
+              work: () => {
+                workCalls++
+                return { body: 'duplicate' }
+              },
+            },
+            input
+          )
+        )
+        const outcome = code(pending)
+        try {
+          await Promise.race([access.fired, pending])
+          if (change === 'inheritance') {
+            await client.rawQuery('ALTER TABLE detached_receipts INHERIT request_receipts')
+          } else {
+            await client.transaction(async (trx) => {
+              await trx.rawQuery(`ALTER SCHEMA ${schema} RENAME TO ${displaced}`)
+              await trx.rawQuery(`ALTER SCHEMA ${replacement} RENAME TO ${schema}`)
+            })
+          }
+          changed = true
+          continueAccess.fire()
+          assert.equal(await outcome, 'E_RECEIPT_SCHEMA')
+          assert.equal(workCalls, 0)
+          assert.equal(
+            await countRows(client, 'request_receipts'),
+            change === 'inheritance' ? 1 : 0
+          )
+          if (change === 'schema rename') {
+            assert.equal(await countRows(client, `${displaced}.request_receipts`), 1)
+          }
+        } finally {
+          continueAccess.fire()
+          await outcome
+          if (change === 'schema rename') {
+            if (changed) {
+              await client.rawQuery(`DROP SCHEMA ${schema} CASCADE`)
+              await client.rawQuery(`ALTER SCHEMA ${displaced} RENAME TO ${schema}`)
+            } else {
+              await client.rawQuery(`DROP SCHEMA ${replacement} CASCADE`)
+            }
+          }
+        }
+        assert.equal(await countRows(client, 'notes'), 1)
+      })
+    }
+
+    test('rejects deferrable indexes before access and detects unrelated uniqueness after access', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      let accessCalls = 0
+      const operation = {
+        ...basicOperation,
+        authorizeAccess: () => {
+          accessCalls++
+        },
+      }
+      await client.rawQuery(
+        'ALTER TABLE request_receipts ADD CONSTRAINT delayed UNIQUE (id) DEFERRABLE'
+      )
+      assert.equal(
+        await code(guard.execute(client, operation, makeOperationInput(1))),
+        'E_RECEIPT_SCHEMA'
+      )
+      assert.equal(accessCalls, 0)
+      await client.rawQuery('ALTER TABLE request_receipts DROP CONSTRAINT delayed')
+      await client.rawQuery('CREATE UNIQUE INDEX one_per_operation ON request_receipts (operation)')
+      await guard.execute(client, operation, makeOperationInput(1))
+      assert.equal(
+        await code(guard.execute(client, operation, makeOperationInput(2))),
+        'E_RECEIPT_SCHEMA'
+      )
+      assert.equal(accessCalls, 2)
+      assert.equal(await countRows(client, 'notes'), 1)
+    })
+
+    for (const concurrentReservation of [false, true]) {
+      test(`re-arbitrates after prune deletes a conflict (concurrent reservation: ${concurrentReservation})`, async ({
+        assert,
+      }) => {
+        const { client } = await createPostgresDatabase()
+        const input = makeOperationInput(1)
+        await guard.execute(client, basicOperation, input)
+        let pruneCalls = 0
+        let workCalls = 0
+        await client.transaction(async (trx) => {
+          const rawQuery = trx.rawQuery.bind(trx)
+          trx.rawQuery = ((sql: string, bindings?: []) => {
+            if (!sql.startsWith('INSERT INTO')) return rawQuery(sql, bindings)
+            return Promise.resolve().then(async () => {
+              if (sql.includes('ON CONFLICT')) {
+                const result = await rawQuery(sql, bindings)
+                assert.lengthOf(result.rows, 0)
+                assert.equal(
+                  await guard.pruneReceipts(client, { olderThan: new Date('9999-01-01') }),
+                  1
+                )
+                pruneCalls++
+                return result
+              }
+              if (concurrentReservation) {
+                assert.propertyVal(
+                  await guard.execute(client, basicOperation, input),
+                  'replayed',
+                  false
+                )
+              }
+              return rawQuery(sql, bindings)
+            })
+          }) as typeof trx.rawQuery
+          const operation = {
+            ...basicOperation,
+            work: () => {
+              workCalls++
+              return { body: 'retried' }
+            },
+          }
+          const result = guard.executeIn(trx, operation, input)
+          if (concurrentReservation) {
+            assert.equal(await code(result), 'E_RECEIPT_RETRY')
+            assert.equal(await countRows(trx, 'request_receipts'), 1)
+          } else {
+            assert.deepEqual(await result, { replayed: false, result: { body: 'retried' } })
+          }
+        })
+        assert.equal(pruneCalls, 1)
+        assert.equal(workCalls, concurrentReservation ? 0 : 1)
+        assert.equal(await countRows(client, 'request_receipts'), 1)
+      })
+    }
+
+    test('prune reports a trigger that persistently prevents deleting eligible rows', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      await guard.execute(client, basicOperation, makeOperationInput(1))
+      await client.rawQuery(`
+        CREATE FUNCTION keep_receipt() RETURNS trigger LANGUAGE plpgsql
+          AS $trigger$ BEGIN RETURN NULL; END $trigger$;
+        CREATE TRIGGER keep_receipt BEFORE DELETE ON request_receipts
+          FOR EACH ROW EXECUTE FUNCTION keep_receipt()
+      `)
+      assert.equal(
+        await code(guard.pruneReceipts(client, { olderThan: new Date('9999-01-01') })),
+        'E_RECEIPT_SCHEMA'
+      )
+      assert.equal(await countRows(client, 'request_receipts'), 1)
+    })
+
     test('competing PostgreSQL pruners do not skip eligible rows across full batches', async ({
       assert,
     }) => {
@@ -202,6 +387,20 @@ if (postgresEnabled) {
       assert.isTrue(rows[0].same_ctid)
       assert.equal(await guard.pruneReceipts(client, { olderThan: new Date('2001-01-01') }), 1)
       assert.deepEqual(await client.from('request_receipts').select('id'), [{ id: 'retained-id' }])
+      await client.rawQuery(`
+        INSERT INTO request_receipts
+        SELECT id, scope_id, 'ambiguous-command', 'eligible', 'ambiguous-key', payload_hash,
+          'pending', NULL, created_at, updated_at FROM request_receipts;
+        UPDATE request_receipts SET state = 'pending', result = NULL
+      `)
+      assert.equal(
+        await code(guard.recoverPendingReceipt(client, 'retained-id')),
+        'E_RECEIPT_SCHEMA'
+      )
+      assert.lengthOf(await client.from('request_receipts').where('id', 'retained-id'), 2)
+      await client.from('request_receipts').where('operation', 'eligible').delete()
+      assert.isTrue(await guard.recoverPendingReceipt(client, 'retained-id'))
+      assert.equal(await countRows(client, 'request_receipts'), 0)
     })
 
     test('stores identities within the package byte limit past a VARCHAR column limit', async ({
@@ -341,6 +540,61 @@ if (postgresEnabled) {
       assert.deepEqual(rows, [{ indisvalid: false }])
       assert.equal(await code(guard.execute(client, basicOperation, input)), 'E_RECEIPT_SCHEMA')
     })
+
+    for (const legacy of [false, true]) {
+      test(`uses both identity keys in query plans (legacy collation: ${legacy})`, async ({
+        assert,
+      }) => {
+        const { client } = await createPostgresDatabase()
+        if (legacy) {
+          for (const column of ['scope_id', 'command_id', 'operation', 'request_key']) {
+            await client.rawQuery(
+              `ALTER TABLE request_receipts ALTER COLUMN ${column} TYPE text COLLATE pg_catalog."default"`
+            )
+          }
+        }
+        const original = {
+          ...makeOperationInput(1),
+          requestIdentity: { commandId: 'résumé', requestKey: 'key' },
+        }
+        const distinct = {
+          ...makeOperationInput(2),
+          requestIdentity: { commandId: 'résumé', requestKey: 'KEY' },
+        }
+        assert.propertyVal(await guard.execute(client, basicOperation, original), 'replayed', false)
+        assert.propertyVal(await guard.execute(client, basicOperation, distinct), 'replayed', false)
+        assert.propertyVal(await guard.execute(client, basicOperation, original), 'replayed', true)
+        const [receipt] = await client.from('request_receipts')
+        await client.rawQuery(
+          `
+          INSERT INTO request_receipts
+          SELECT 'plan-' || sequence, scope_id, 'plan-command-' || sequence, operation,
+             'plan-key-' || sequence, payload_hash, state, result, created_at, updated_at
+          FROM request_receipts CROSS JOIN generate_series(1, 1500) AS sequence
+          WHERE id = ?
+        `,
+          [receipt.id]
+        )
+        await client.rawQuery('ANALYZE request_receipts')
+        const completion = await client.rawQuery(
+          "EXPLAIN UPDATE request_receipts SET state = 'completed' WHERE operation = ? AND command_id = ? AND state = 'pending'",
+          [receipt.operation, original.requestIdentity.commandId]
+        )
+        const replay = await client.rawQuery(
+          'EXPLAIN SELECT command_id, request_key, payload_hash, state, result FROM request_receipts WHERE operation = ? AND (command_id = ? OR request_key = ?)',
+          [
+            receipt.operation,
+            original.requestIdentity.commandId,
+            original.requestIdentity.requestKey,
+          ]
+        )
+        const plan = (result: { rows: { 'QUERY PLAN': string }[] }) =>
+          result.rows.map((row) => row['QUERY PLAN']).join('\n')
+        assert.match(plan(completion), /Index Cond: .*operation.* AND .*command_id/)
+        assert.match(plan(replay), /Index Cond: .*operation.* AND .*command_id/)
+        assert.match(plan(replay), /Index Cond: .*operation.* AND .*request_key/)
+      })
+    }
 
     test('rejects nondeterministic identity collations and undurable receipt tables before access', async ({
       assert,
@@ -502,6 +756,96 @@ if (postgresEnabled) {
         assert.propertyVal(await guard.executeIn(trx, basicOperation, input), 'replayed', true)
       })
       assert.equal(await countRows(client, 'notes'), 1)
+    })
+
+    test('reports native failed owner errors before first bind and with an older driver', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      guard.assertSupportedConnection(client)
+      const input = makeOperationInput(1)
+      await client.transaction(async (trx) => {
+        const connection = await acquireBoundDriverConnection(trx)
+        Object.defineProperty(connection, 'getTransactionStatus', {
+          configurable: true,
+          value: undefined,
+        })
+        try {
+          await trx.rawQuery('SAVEPOINT host_recovery')
+          assert.equal(await code(trx.rawQuery('SELECT 1 / 0')), '22012')
+          assert.equal(await code(guard.executeIn(trx, basicOperation, input)), '25P02')
+          await trx.rawQuery('ROLLBACK TO host_recovery')
+          let workCalls = 0
+          const operation = {
+            ...basicOperation,
+            authorizeExecute: async () => {
+              assert.equal(await code(trx.rawQuery('SELECT 1 / 0')), '22012')
+            },
+            work: () => {
+              workCalls++
+              return { body: 'unexpected' }
+            },
+          }
+          const error = await guard
+            .executeIn(trx, operation, input)
+            .catch((cause: unknown) => cause)
+          assert.propertyVal(error, 'code', '25P02')
+          assert.propertyVal(error, 'severity', 'ERROR')
+          assert.equal(workCalls, 0)
+          assert.propertyVal(await guard.executeIn(trx, basicOperation, input), 'replayed', false)
+          assert.propertyVal(await guard.executeIn(trx, basicOperation, input), 'replayed', true)
+        } finally {
+          Reflect.deleteProperty(connection, 'getTransactionStatus')
+        }
+      })
+    })
+
+    test('does not roll back guard savepoints on a failed successor transaction', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      await client.transaction(async (trx) => {
+        const operation = {
+          ...basicOperation,
+          work: async () => {
+            await trx.rawQuery('COMMIT; BEGIN; SAVEPOINT replacement_recovery; SELECT 1 / 0')
+            return { body: 'unreachable' }
+          },
+        }
+        const error = await guard
+          .executeIn(trx, operation, makeOperationInput(1))
+          .catch((cause: unknown) => cause)
+        assert.propertyVal(error, 'code', '22012')
+        assert.notProperty(error, 'cause')
+        assert.equal(await code(trx.rawQuery('SELECT 1')), '25P02')
+        await trx.rawQuery('ROLLBACK TO replacement_recovery')
+        assert.equal(await countRows(trx, 'notes'), 0)
+      })
+    })
+
+    test('recognizes quoted savepoint names equal to a rollback keyword', async ({ assert }) => {
+      const { client } = await createPostgresDatabase()
+      guard.assertSupportedConnection(client)
+      await client.transaction(async (trx) => {
+        await trx.rawQuery('SAVEPOINT "savepoint"')
+        assert.propertyVal(
+          await guard.executeIn(trx, basicOperation, makeOperationInput(1)),
+          'replayed',
+          false
+        )
+        await trx.rawQuery('ROLLBACK TO "savepoint"')
+        assert.propertyVal(
+          await guard.executeIn(trx, basicOperation, makeOperationInput(1)),
+          'replayed',
+          false
+        )
+        await trx.rawQuery('ROLLBACK WORK TO "savepoint"')
+        assert.propertyVal(
+          await guard.executeIn(trx, basicOperation, makeOperationInput(1)),
+          'replayed',
+          false
+        )
+      })
     })
 
     test('skips stale operation cleanup after work replaces its host transaction', async ({

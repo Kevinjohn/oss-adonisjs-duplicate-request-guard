@@ -62,8 +62,10 @@ function controlStatement({ text }: Statement) {
 }
 
 function schemaStatement({ text }: Statement, schema = 'receipts') {
-  if (text.includes('current_schemas(false)')) return result('SELECT', [{ schema_name: schema }])
-  if (text.includes('pg_catalog.pg_inherits')) return result('SELECT')
+  if (text.includes('current_schemas(false)'))
+    return result('SELECT', [{ schema_name: schema, relation_id: '42' }])
+  if (text.includes('pg_catalog.pg_inherits'))
+    return result('SELECT', [{ found: true, incompatible: false }])
   if (text.includes('pg_catalog.pg_index')) {
     return result('SELECT', [{ identity_column: 'command_id' }, { identity_column: 'request_key' }])
   }
@@ -88,12 +90,86 @@ test.group('PostgreSQL driver contract without a server', () => {
     assert.equal(batches, 1)
   })
 
+  test('stops stalled PostgreSQL pruning and rolls back an ambiguous recovery', async ({
+    assert,
+  }) => {
+    let pruneBatches = 0
+    let rolledBack = false
+    const client = stubPostgres((statement) => {
+      if (statement.text.startsWith('WITH batch AS')) {
+        pruneBatches++
+        return result('DELETE')
+      }
+      if (statement.text.startsWith('select')) return result('SELECT', [{ id: 'retained' }])
+      if (statement.text.startsWith('delete')) return result('DELETE', [], 2)
+      if (statement.text === 'ROLLBACK') rolledBack = true
+      return schemaStatement(statement) ?? controlStatement(statement)
+    })
+    const [pruned] = await Promise.allSettled([
+      guard.pruneReceipts(client, { olderThan: new Date() }),
+    ])
+    assert.equal(readOutcomeCode(pruned), 'E_RECEIPT_SCHEMA')
+    assert.equal(pruneBatches, 2)
+    const [recovered] = await Promise.allSettled([guard.recoverPendingReceipt(client, 'ambiguous')])
+    assert.equal(readOutcomeCode(recovered), 'E_RECEIPT_SCHEMA')
+    assert.isTrue(rolledBack)
+  })
+
+  for (const [retry, expected] of [
+    ['success', 'fulfilled'],
+    ['suppressed', 'E_RECEIPT_SCHEMA'],
+    ['non-unique error', '42501'],
+    ['unrelated index', 'E_RECEIPT_SCHEMA'],
+    ['missing index metadata', 'E_RECEIPT_SCHEMA'],
+    ['identity index', 'E_RECEIPT_RETRY'],
+  ] as const) {
+    test(`re-arbitrates a stale PostgreSQL insert conflict (${retry})`, async ({ assert }) => {
+      let insertions = 0
+      let workCalls = 0
+      const client = stubPostgres((statement) => {
+        if (statement.text.includes('AS identity_conflict')) {
+          return result('SELECT', [{ identity_conflict: retry === 'identity index' }])
+        }
+        if (statement.text.startsWith('INSERT INTO')) {
+          insertions++
+          if (insertions === 1 || retry === 'suppressed') return result('INSERT')
+          if (retry === 'success') return result('INSERT', [{ id: 'new-receipt' }])
+          throw Object.assign(new Error('retry failed'), {
+            code: retry === 'non-unique error' ? '42501' : '23505',
+            ...(retry === 'missing index metadata'
+              ? {}
+              : {
+                  schema: 'receipts',
+                  table: 'request_receipts',
+                  constraint: 'conflicting_index',
+                }),
+          })
+        }
+        if (statement.text.startsWith('select')) return result('SELECT')
+        if (statement.text.startsWith('update')) return result('UPDATE', [], 1)
+        return schemaStatement(statement) ?? controlStatement(statement)
+      })
+      const guarded = {
+        ...operation,
+        work: () => {
+          workCalls++
+          return { saved: true }
+        },
+      }
+      const [outcome] = await Promise.allSettled([guard.execute(client, guarded, input)])
+      assert.equal(readOutcomeCode(outcome), expected)
+      assert.equal(insertions, 2)
+      assert.equal(workCalls, retry === 'success' ? 1 : 0)
+    })
+  }
+
   test('rejects storage-bearing relations with an incompatible persistence before access', async ({
     assert,
   }) => {
     let accessCalls = 0
     const client = stubPostgres((statement) => {
-      if (statement.text.includes('pg_catalog.pg_inherits')) return result('SELECT', [{ oid: 42 }])
+      if (statement.text.includes('pg_catalog.pg_inherits'))
+        return result('SELECT', [{ found: true, incompatible: true }])
       return schemaStatement(statement) ?? controlStatement(statement)
     })
     const guarded = {
@@ -138,7 +214,7 @@ test.group('PostgreSQL driver contract without a server', () => {
       }
       if (text.startsWith('update')) {
         assert.include(text, 'U&"driver.')
-        assert.include(text, 'operation COLLATE pg_catalog."C" = $')
+        assert.include(text, 'operation = $')
         receipt!.state = 'completed'
         receipt!.result = values[1]
         return result('UPDATE', [], 1)

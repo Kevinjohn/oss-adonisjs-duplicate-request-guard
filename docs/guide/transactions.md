@@ -10,9 +10,10 @@ for savepoint cleanup and lost-transaction boundaries.
 ## Let the guard own the transaction
 
 Call `execute(connection, operation, input, limits?)` when no outer transaction must include the
-operation. It starts the transaction, takes SQLite's writer lock, checks the receipt schema, opens a
-savepoint, and runs callbacks sequentially. `execute` rejects transaction clients; it needs the
-connection owner.
+operation. On SQLite, the guard takes the writer lock and verifies the receipt schema before
+opening its savepoint. On PostgreSQL, it opens the savepoint first, then locks and verifies
+the qualified receipt table. Both run callbacks sequentially. `execute` accepts a connection
+client and rejects a transaction client.
 
 ## Use a caller transaction
 

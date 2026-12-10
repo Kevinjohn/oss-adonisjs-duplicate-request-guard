@@ -23,12 +23,15 @@ node ace migration:run
 If your Lucid connection sets `migrations.paths`, make sure that list includes the path returned by
 `app.migrationsPath()` or move the published migration to a configured path. The guard checks the
 receipt table and both required unique indexes before callbacks run. SQLite indexes use BINARY
-collation. PostgreSQL indexes use deterministic text comparison and standard btree equality on
-`(operation, command_id)` and `(operation, request_key)`.
+collation. Each PostgreSQL index key uses the deterministic collation of its column and standard
+btree equality on `(operation, command_id)` and `(operation, request_key)`. Deferrable indexes
+that participate in conflict arbitration are incompatible.
 
 Ordinary PostgreSQL table inheritance is rejected because parent unique indexes do not cover rows
 stored in ordinary child tables. Declarative partitions remain supported when the parent and its
-partitions satisfy the required constraints and index checks.
+partitions satisfy the required constraints and index checks. Pause guarded traffic and receipt
+maintenance and drain open transactions before changing receipt storage or its schema. Resume
+after the migration completes.
 
 When upgrading an older PostgreSQL table created with `varchar(255)` columns, convert all four
 identity columns before using identities over 255 characters or configuring a byte limit above 255.

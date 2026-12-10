@@ -60,7 +60,10 @@ test('PostgreSQL transaction scanner ignores commands inside SQL literals and co
   )
 })
 
-function makeWatcherHarness(status: 'I' | 'T' | 'E' | null | (() => 'I' | 'T' | 'E' | null) = 'T') {
+function makeWatcherHarness(
+  status: 'I' | 'T' | 'E' | null | (() => 'I' | 'T' | 'E' | null) = 'T',
+  exposesProtocol = true
+) {
   let currentStatus: 'I' | 'T' | 'E' | null = typeof status === 'function' ? 'T' : status
   const pool = new EventEmitter()
   const queries = new EventEmitter()
@@ -68,8 +71,10 @@ function makeWatcherHarness(status: 'I' | 'T' | 'E' | null | (() => 'I' | 'T' | 
     pool,
     on: (event: string, listener: (...args: unknown[]) => void) => queries.on(event, listener),
   } as unknown as KnexClient
+  const protocol = new EventEmitter()
   const connection = {
     __knexUid: 'watcher-connection',
+    ...(exposesProtocol ? { connection: protocol } : {}),
     getTransactionStatus: typeof status === 'function' ? status : () => currentStatus,
   } satisfies DriverConnection
   const watcher = new PostgresConnectionWatcher()
@@ -80,6 +85,7 @@ function makeWatcherHarness(status: 'I' | 'T' | 'E' | null | (() => 'I' | 'T' | 
   return {
     client,
     connection,
+    protocol,
     pool,
     queries,
     watcher,
@@ -297,7 +303,7 @@ test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed trans
 test('PostgreSQL watcher corroborates ambiguous SQL endings with backend command tags', async ({
   assert,
 }) => {
-  const harness = makeWatcherHarness()
+  const harness = makeWatcherHarness('T', false)
   const trx = {
     rawQuery: async () => ({ rows: [{ transaction_id: '44' }] }),
   } as unknown as TransactionClientContract
@@ -416,6 +422,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   ambiguous.setStatus('E')
   const partialBoundary = ambiguous.query('COMMIT; BEGIN; SAVEPOINT host_recovery; SELECT 1 / 0')
   ambiguous.queries.emit('query', partialBoundary)
+  ambiguous.protocol.emit('commandComplete', { text: 'COMMIT' })
   ambiguous.queries.emit(
     'query-error',
     Object.assign(new Error('division by zero'), { code: '22012' }),
@@ -440,6 +447,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   const noOriginalXid = makeWatcherHarness()
   const uncertainBoundary = noOriginalXid.query('COMMIT; BEGIN; SAVEPOINT recovery; SELECT 1 / 0')
   noOriginalXid.queries.emit('query', uncertainBoundary)
+  noOriginalXid.protocol.emit('commandComplete', { text: 'COMMIT' })
   noOriginalXid.setStatus('E')
   noOriginalXid.queries.emit(
     'query-error',
@@ -523,4 +531,27 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   const probe = unexpected.query('SAVEPOINT probe')
   unexpected.queries.emit('query', probe)
   await assert.rejects(() => unexpected.watcher.verifyTransaction(badTrx, unexpected.connection))
+})
+
+test('protocol completion distinguishes failed batches with executed and skipped boundaries', async ({
+  assert,
+}) => {
+  for (const completesBoundary of [false, true]) {
+    const harness = makeWatcherHarness()
+    const original = {
+      rawQuery: async () => ({ rows: [{ transaction_id: '43' }] }),
+    } as unknown as TransactionClientContract
+    assert.isTrue(await harness.watcher.verifyTransaction(original, harness.connection))
+    const statement = harness.query('SELECT 1 / 0; COMMIT; BEGIN; SELECT 1 / 0')
+    harness.queries.emit('query', statement)
+    harness.protocol.emit('commandComplete', { text: 'SELECT 1' })
+    if (completesBoundary) harness.protocol.emit('commandComplete', { text: 'COMMIT' })
+    harness.queries.emit(
+      'query-error',
+      Object.assign(new Error('division by zero'), { code: '22012' }),
+      statement
+    )
+    assert.isTrue(harness.watcher.isFailedTransaction(harness.connection))
+    assert.equal(harness.watcher.isKnownFailedTransaction(harness.connection), !completesBoundary)
+  }
 })

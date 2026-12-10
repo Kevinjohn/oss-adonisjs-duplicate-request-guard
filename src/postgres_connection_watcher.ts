@@ -9,6 +9,11 @@ type Observation = {
   failed?: boolean
   confirmOwner?: boolean
   confirmationInherited?: boolean
+  lastQuery?: {
+    sql: string
+    commands: TransactionCommand[]
+    endAcknowledged?: boolean
+  }
 }
 
 type TransactionCommand = {
@@ -66,17 +71,18 @@ function isTransactionCommandTag(tag: string) {
 /** Read transaction statements without treating comments or quoted SQL text as commands. */
 export function transactionCommands(sql: string): TransactionCommand[] {
   const commands: TransactionCommand[] = []
-  const tokens: string[] = []
+  const tokens: Array<string | { identifier: string }> = []
   let index = 0
   let blockDepth = 0
   let dollarQuote = ''
   const finish = () => {
     const [first, second, third, fourth, fifth] = tokens
-    const savepoint = second === 'savepoint' ? third : second
+    const name = (token: (typeof tokens)[number] | undefined) =>
+      typeof token === 'string' ? token : token?.identifier
     if (first === 'commit' || first === 'end' || first === 'abort') {
       commands.push({ kind: 'end' })
     } else if (first === 'rollback') {
-      const target =
+      const target = name(
         second === 'to'
           ? third === 'savepoint'
             ? fourth
@@ -86,15 +92,16 @@ export function transactionCommands(sql: string): TransactionCommand[] {
               ? fifth
               : fourth
             : undefined
+      )
       commands.push({ kind: target ? 'rollback_to' : 'end', savepoint: target })
     } else if (first === 'begin' || (first === 'start' && second === 'transaction')) {
       commands.push({ kind: 'begin' })
     } else if (first === 'prepare' && second === 'transaction') {
       commands.push({ kind: 'end' })
     } else if (first === 'savepoint') {
-      commands.push({ kind: 'savepoint', savepoint: second })
+      commands.push({ kind: 'savepoint', savepoint: name(second) })
     } else if (first === 'release') {
-      commands.push({ kind: 'release', savepoint })
+      commands.push({ kind: 'release', savepoint: name(second === 'savepoint' ? third : second) })
     }
     tokens.length = 0
   }
@@ -147,21 +154,20 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       if (
         tokens.length > 0 &&
         tokens.length < 5 &&
-        ['rollback', 'savepoint', 'release'].includes(tokens[0])
+        (tokens[0] === 'rollback' || tokens[0] === 'savepoint' || tokens[0] === 'release')
       ) {
-        tokens.push(identifier)
+        tokens.push({ identifier })
       }
       continue
     }
-    if (character === "'" || character === '"') {
+    if (character === "'") {
       const quote = character
       const escapedString =
-        quote === "'" &&
-        ((/[Ee]/.test(sql[index - 1] ?? '') &&
+        (/[Ee]/.test(sql[index - 1] ?? '') &&
           (index < 2 || !/[A-Za-z0-9_$]/.test(sql[index - 2]))) ||
-          (sql[index - 1] === '&' &&
-            /[Uu]/.test(sql[index - 2] ?? '') &&
-            (index < 3 || !/[A-Za-z0-9_$]/.test(sql[index - 3]))))
+        (sql[index - 1] === '&' &&
+          /[Uu]/.test(sql[index - 2] ?? '') &&
+          (index < 3 || !/[A-Za-z0-9_$]/.test(sql[index - 3])))
       index++
       while (index < sql.length) {
         if (sql[index] === quote) {
@@ -222,6 +228,25 @@ export class PostgresConnectionWatcher {
   #bindings = new WeakMap<DriverConnection, Observation>()
   #pools = new WeakMap<KnexClient, Map<string, DriverConnection>>()
   #observationsByPool = new WeakMap<KnexClient, Map<string, Observation>>()
+  #watchedProtocols = new WeakSet<DriverConnection>()
+
+  /**
+   * Knex reports only the error when a batch fails. pg's protocol still reports completion for
+   * preceding statements, including a transaction boundary that could have replaced the owner.
+   */
+  #watchProtocol(connection: DriverConnection) {
+    if (!connection.connection || this.#watchedProtocols.has(connection)) return
+    this.#watchedProtocols.add(connection)
+    connection.connection.on('commandComplete', ({ text }) => {
+      const query = this.#bindings.get(connection)?.lastQuery
+      if (
+        query?.endAcknowledged !== undefined &&
+        /^(?:COMMIT|ROLLBACK|END|PREPARE TRANSACTION)(?: |$)/.test(text)
+      ) {
+        query.endAcknowledged = true
+      }
+    })
+  }
 
   #canConfirmOpen(observation: Observation, connection: DriverConnection | undefined) {
     const status = transactionStatus(connection ?? ({} as DriverConnection))
@@ -304,6 +329,7 @@ export class PostgresConnectionWatcher {
     this.#observationsByPool.set(client, observations)
     client.pool.on('acquireSuccess', (_id, connection) => {
       this.#bindings.delete(connection)
+      this.#watchProtocol(connection)
       const observation = { lease: 'unknown' as const, savepoints: [] }
       observations.set(connection.__knexUid, observation)
       connections.set(connection.__knexUid, connection)
@@ -330,7 +356,7 @@ export class PostgresConnectionWatcher {
 
     client.on('query', (query) => {
       if (!query.__knexTxId) return
-      const { observation } = observationFor(query)
+      const { observation, connection } = observationFor(query)
       if (observation.lease === 'lost') return
       // Lucid/Knex's own owner completion has no queryContext and ends this lease.
       if (!('queryContext' in query) && (query.sql === 'COMMIT;' || query.sql === 'ROLLBACK')) {
@@ -338,8 +364,14 @@ export class PostgresConnectionWatcher {
         return
       }
       const commands = transactionCommands(query.sql)
+      const hasEnd = commands.some(({ kind }) => kind === 'end')
+      observation.lastQuery = {
+        sql: query.sql,
+        commands,
+        endAcknowledged: hasEnd && connection?.connection ? false : undefined,
+      }
       if (commands.length > 0) {
-        if (commands.some(({ kind }) => kind === 'end')) {
+        if (hasEnd) {
           observation.confirmationInherited = observation.confirmOwner === true
           observation.confirmOwner = true
         }
@@ -362,21 +394,26 @@ export class PostgresConnectionWatcher {
       if (observation.lease === 'lost') return
       const code = (error as NodeJS.ErrnoException).code
       const status = transactionStatus(connection ?? ({} as DriverConnection))
+      const pending = observation.lastQuery
+      if (pending?.sql === query.sql && pending.endAcknowledged === false) {
+        observation.confirmOwner = observation.confirmationInherited
+        observation.confirmationInherited = false
+      }
       if (code === '25P01' || status === 'I') {
         observation.lease = 'lost'
-      } else if (code === '25P02' || status === 'E') {
-        observation.lease = 'unknown'
-        observation.failed = true
-      } else if (transactionCommands(query.sql).length > 0) {
+      } else {
+        // pg may report the query error before ReadyForQuery delivers the new status.
         observation.lease = 'unknown'
         observation.failed = true
       }
     })
     client.on('query-response', (response, query) => {
       if (!query.__knexTxId) return
-      const commands = transactionCommands(query.sql)
-      if (commands.length === 0) return
       const { observation, connection } = observationFor(query)
+      const pending = observation.lastQuery
+      const commands =
+        pending?.sql === query.sql ? pending.commands : transactionCommands(query.sql)
+      if (commands.length === 0) return
       const tags = responseCommandTags(response)
       if (!tags) return
       const usedTags = new Set<number>()
@@ -415,6 +452,7 @@ export class PostgresConnectionWatcher {
     observations.set(connection.__knexUid, observation)
     this.#pools.get(client)!.set(connection.__knexUid, connection)
     this.#bindings.set(connection, observation)
+    this.#watchProtocol(connection)
   }
 
   async verifyTransaction(trx: TransactionClientContract, connection: DriverConnection) {
@@ -425,7 +463,7 @@ export class PostgresConnectionWatcher {
       observation.lease = 'lost'
       return false
     }
-    if (status === 'E') return false
+    if (status === 'E' || observation.failed) return false
     if (observation.confirmOwner && !observation.transactionId) {
       observation.lease = 'lost'
       return false
@@ -456,6 +494,7 @@ export class PostgresConnectionWatcher {
       }
       if (code === '25P02') {
         observation.lease = 'unknown'
+        observation.failed = true
         return false
       }
       throw error
@@ -464,7 +503,8 @@ export class PostgresConnectionWatcher {
 
   isOpen(connection: DriverConnection) {
     const status = transactionStatus(connection)
-    return this.#bindings.get(connection)?.lease === 'open' && status !== 'I' && status !== 'E'
+    const observation = this.#bindings.get(connection)
+    return observation?.lease === 'open' && !observation.failed && status !== 'I' && status !== 'E'
   }
 
   isFailedTransaction(connection: DriverConnection) {
@@ -480,9 +520,7 @@ export class PostgresConnectionWatcher {
     return (
       observation?.lease !== 'lost' &&
       !observation?.confirmOwner &&
-      Boolean(
-        observation?.transactionId && (observation.failed || transactionStatus(connection) === 'E')
-      )
+      Boolean(observation?.failed || transactionStatus(connection) === 'E')
     )
   }
 

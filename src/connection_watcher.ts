@@ -5,6 +5,9 @@ import { PostgresConnectionWatcher } from './postgres_connection_watcher.ts'
 export interface DriverConnection {
   __knexUid: string
   inTransaction?: boolean
+  connection?: {
+    on(event: 'commandComplete', listener: (message: { text: string }) => void): void
+  }
   getTransactionStatus?(): 'I' | 'T' | 'E' | null
 }
 
@@ -63,14 +66,14 @@ function ownerCompletion(query: KnexQuery): OwnerCompletion {
   return 'none'
 }
 
-/** Watches the SQLite transaction for unexpected endings until the pool gives it a new owner. */
+/** Observes transaction endings until the pool reassigns the connection. */
 export class ConnectionWatcher {
   #postgres = new PostgresConnectionWatcher()
   #watchesByKnexClient = new WeakMap<KnexClient, Watch>()
   #states = new WeakMap<DriverConnection, ConnectionState>()
 
   /**
-   * Arm at boot or on first deduplicated use. Observes only what happens after this call, per knex
+   * Arm at boot or on first deduplicated use. Observes only what happens after this call, per Knex
    * client: arm again after the connection is reopened.
    */
   watch(client: QueryClientContract | TransactionClientContract) {
@@ -160,7 +163,7 @@ export class ConnectionWatcher {
     else this.#states.set(connection, { kind: 'lost' })
   }
 
-  /** The bound transaction still owns an open SQLite transaction and has not started ending it. */
+  /** The bound client still owns the open transaction. */
   isTransactionOpen(connection: DriverConnection, postgres = false) {
     if (postgres) return this.#postgres.isOpen(connection)
     const state = this.#states.get(connection)

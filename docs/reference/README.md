@@ -13,8 +13,9 @@ operation namespace. The canonical payload hash also includes `scopeId`; changin
 while reusing an identity raises `E_DUPLICATE_REQUEST_CONFLICT`.
 
 Input fields and receipt schema are checked before `authorizeAccess`. After a transaction is bound,
-the guard obtains the SQLite writer lock and verifies the migrated schema, opens a savepoint, checks
-that the operation is live, and runs current access authorization. It then reserves a pending row.
+the guard takes the SQLite writer lock and checks the schema before opening a savepoint. On
+PostgreSQL, the guard opens the savepoint first and locks and verifies the qualified receipt
+table inside it. The guard checks liveness and current access before attempting a reservation.
 The fresh path parses optional opaque authorization, calls `authorizeExecute` when configured,
 runs `work`, validates and stores the JSON result, then releases the savepoint. A matching completed
 receipt is read and validated before the replay visibility policy runs.
@@ -39,9 +40,11 @@ fresh reservation succeeds.
 The migration creates `request_receipts`, with full unique indexes on `(operation, command_id)` and
 `(operation, request_key)`. SQLite indexes use BINARY collation. PostgreSQL requires durable
 `text` or `varchar` identity columns with deterministic collation, standard btree equality and
-capacity at least as large as `maxIdentityBytes`; identity predicates use the bytewise `C`
-collation. Missing columns, incompatible index semantics, or a PostgreSQL table that is not logged
-raise `E_RECEIPT_SCHEMA` before `authorizeAccess`.
+capacity at least as large as `maxIdentityBytes`. Identity predicates and index keys use their
+columns' collations. The migration supplies bytewise `C`. Missing columns, incompatible indexes
+including deferrable indexes, or unlogged tables raise `E_RECEIPT_SCHEMA` before
+`authorizeAccess`. Pause guarded traffic and receipt maintenance and drain open transactions
+before changing the table, its structure, or its schema resolution.
 
 `execute` owns its transaction and rejects a transaction client. `executeIn` requires the caller's
 transaction, saves the operation within a savepoint and returns a provisional outcome. The caller
@@ -69,13 +72,15 @@ leaves the receipt available for a retry with a sufficient result limit.
 
 Schedule `requestDeduplicator.pruneReceipts(connection, { olderThan })` after clients can no longer
 retry. It deletes completed receipts in batches of at most 1,000, each in its own transaction, with a
-pause between batches. If a batch fails, prior batches remain deleted; run pruning again.
+pause between batches. On PostgreSQL, consecutive batches that delete zero rows while eligible
+rows remain raise `E_RECEIPT_SCHEMA`. If a batch fails, prior batches remain deleted.
 
 A pending receipt that survives its transaction is anomalous. Pause traffic and jobs for its
 operation, investigate committed writes and external effects, and reconcile them first. Keep the
 receipt if rerunning could duplicate an effect. Once a fresh attempt is safe, pass the row UUID from
 `request_receipts.id` to `recoverPendingReceipt(connection, id)`. It returns `true` when it removes a
-pending row and `false` when the row is absent or completed.
+pending row with a SQL `NULL` result and `false` when no eligible row is deleted. If more
+than one eligible row shares the ID, the transaction rolls back and raises `E_RECEIPT_SCHEMA`.
 
 See the [operation callback contract](operation-contract.md), [getting started guide](../guide/getting-started.md), [transaction guide](../guide/transactions.md),
 [errors](errors.md) and [API overview](api-overview.md).

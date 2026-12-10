@@ -51,7 +51,7 @@ node ace configure @kevinjohn/adonisjs-request-deduplication
 directory there or move the migration into one of those paths. Then run `node ace migration:run`.
 The receipt table must have full unique indexes on `(operation, command_id)` and
 `(operation, request_key)`. SQLite indexes use BINARY collation; PostgreSQL indexes must use
-deterministic text comparison with standard btree equality. If either is missing or incompatible,
+deterministic column collations with standard btree equality. If either is missing or incompatible,
 execution throws `E_RECEIPT_SCHEMA` before calling `authorizeAccess`.
 
 For `0.3.1` and earlier under the old package name, see the
@@ -144,9 +144,15 @@ schema needs no new migration.
   receipt indexes arbitrate concurrent requests across pooled connections. The guard checks the
   durable, qualified receipt table in the first non-temporary schema on the search path that
   contains it. Identity columns must be deterministic `text` or `varchar` with standard btree
-  equality and enough capacity for the configured byte limit. Queries compare identities using
-  PostgreSQL's bytewise `C` collation. PostgreSQL text and index size limits also apply when raising
-  identity limits; U+0000 is rejected before authorization.
+  equality and enough capacity for the configured byte limit. Index keys use their columns'
+  collations. The supplied migration uses bytewise `C`. PostgreSQL text and index size limits also
+  apply when raising identity limits. The guard rejects U+0000 in the command ID, request key and
+  scope ID before authorization. It JSON-escapes operation names and actor IDs in the namespace.
+- **PostgreSQL receipt migrations.** Pause guarded traffic and receipt maintenance and drain open
+  transactions before changing the receipt table, its inheritance or partitions, its schema name,
+  or which receipt table the search path resolves. Resume after migration. PostgreSQL allows
+  some of these DDL operations during ordinary writes, so the guard requires stable receipt
+  storage while requests and maintenance run.
 - **Frozen payload.** The guard takes a canonical JSON snapshot at dispatch. The hash and all
   callbacks use that snapshot, including its nested objects and arrays.
 - **Database-only callbacks.** Authorisation callbacks and `work` may run again if the host
@@ -178,7 +184,8 @@ schema needs no new migration.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
   once clients will no longer retry. Pruning applies to completed receipts. It deletes in batches
   of up to 1,000 receipts, each in its own transaction, and pauses between batches so other
-  writers are not locked out. If a batch fails, earlier batches stay deleted; run it again.
+  writers can proceed. PostgreSQL reports `E_RECEIPT_SCHEMA` when consecutive batches delete
+  nothing and eligible receipts remain. If a batch fails, earlier batches stay deleted.
 
 ### Recover an orphaned pending receipt
 
@@ -192,15 +199,18 @@ outbox deliveries. Keep the receipt if running the operation again could duplica
 Once you have confirmed it is safe to permit a fresh execution, use the stored
 `request_receipts.id` (the row UUID) with
 `requestDeduplicator.recoverPendingReceipt(db.connection(), confirmedOrphanId)`.
-The method owns its transaction and returns `true` if it deletes the pending row. It returns `false` if the row is absent or has since completed. The next matching
-request can run the operation again.
+The method owns its transaction and returns `true` if it deletes one pending row with a SQL
+`NULL` result. It returns `false` if no eligible row is deleted. If multiple eligible rows
+share the ID, it rolls back the deletions and raises `E_RECEIPT_SCHEMA`. After a successful
+recovery, the next matching request can run the operation again.
 
 ## Errors
 
 Import `errors` (or named constructors) from `@kevinjohn/adonisjs-request-deduplication`:
 `E_DUPLICATE_REQUEST_CONFLICT` (409), `E_DUPLICATE_REQUEST_IN_PROGRESS` (409 for a matching
-unfinished receipt, such as re-entry from an operation callback),
-`E_INVALID_COMMAND_VALUE` (400), `E_CONCURRENT_OPERATION`, `E_UNAWAITED_NESTED_OPERATION`,
+unfinished receipt, such as re-entry from an operation callback), `E_RECEIPT_RETRY` (409 when
+PostgreSQL cannot settle a reservation after a competing receipt changes; retry with the same
+identity), `E_INVALID_COMMAND_VALUE` (400), `E_CONCURRENT_OPERATION`, `E_UNAWAITED_NESTED_OPERATION`,
 `E_INVALID_COMMAND_RESULT`, `E_RECEIPT_NOT_PENDING`, `E_RECEIPT_SCHEMA`, `E_TRANSACTION_LOST` (500).
 The `errors` namespace also includes `E_RECEIPT_CORRUPT` (500) when a matching stored receipt
 has an unknown lifecycle state and `E_INVALID_OPERATION_FRAME_TRANSITION` (500) for an internal

@@ -13,6 +13,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
 if (process.env.CORE_VERSION) manifest.dependencies['@adonisjs/core'] = process.env.CORE_VERSION
 if (process.env.LUCID_VERSION) manifest.dependencies['@adonisjs/lucid'] = process.env.LUCID_VERSION
+if (process.env.DB_CLIENT === 'pg') manifest.dependencies.pg = process.env.PG_VERSION ?? '^8.0.0'
 writeFileSync('package.json', JSON.stringify(manifest, null, 2) + '\n')
 JS
 pnpm install --no-frozen-lockfile

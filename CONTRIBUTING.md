@@ -87,3 +87,10 @@ PostgreSQL cases. Set `DB_PORT` or `DB_CONTAINER` to change the loopback port (5
 container name (`request-dedup-pg16`). For focused work, pass Japa arguments such as
 `pnpm test:pg --files=tests/postgres.spec.ts`. For a persistent fixture, run `pnpm pg:start`
 and `pnpm pg:stop` with the same container name.
+
+The launcher uses Bash 3.2 or newer. To run managed fixtures concurrently, use both a distinct
+container name and a distinct loopback port, for example
+`DB_CONTAINER=request-dedup-pg16-alt DB_PORT=55434 pnpm test:pg`.
+
+The managed launcher allows 30 seconds for container creation. Override that deadline in seconds
+with `PG_CREATE_TIMEOUT_SECONDS` when needed.

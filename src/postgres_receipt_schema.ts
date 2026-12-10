@@ -8,7 +8,7 @@ export async function resolvePostgresReceiptTable(
 ) {
   try {
     const { rows } = (await trx.rawQuery(`
-      SELECT namespace.nspname AS schema_name
+      SELECT namespace.nspname AS schema_name, relation.oid::text AS relation_id
       FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS path(name, priority)
       JOIN pg_catalog.pg_namespace AS namespace ON namespace.nspname = path.name
       JOIN pg_catalog.pg_class AS relation ON relation.relnamespace = namespace.oid
@@ -17,7 +17,7 @@ export async function resolvePostgresReceiptTable(
         AND namespace.oid <> pg_catalog.pg_my_temp_schema()
         AND NOT pg_catalog.pg_is_other_temp_schema(namespace.oid)
       ORDER BY path.priority LIMIT 1
-    `)) as { rows: { schema_name: string }[] }
+    `)) as { rows: { schema_name: string; relation_id: string }[] }
     const schema = rows[0]?.schema_name
     if (!schema) throw new E_RECEIPT_SCHEMA()
 
@@ -30,26 +30,7 @@ export async function resolvePostgresReceiptTable(
     // Take the same table lock as an insert before inspection. Concurrent requests share it,
     // while ordinary schema changes must wait until the transaction ends.
     await trx.rawQuery(`LOCK TABLE ${table} IN ROW EXCLUSIVE MODE`)
-    const { rows: incompatiblePartitions } = (await trx.rawQuery(
-      `WITH RECURSIVE receipt_relations(oid, is_root) AS (
-         SELECT relation.oid, true
-         FROM pg_catalog.pg_class AS relation
-         JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = relation.relnamespace
-         WHERE namespace.nspname = ? AND relation.relname = 'request_receipts'
-         UNION ALL
-         SELECT inheritance.inhrelid, false
-         FROM pg_catalog.pg_inherits AS inheritance
-         JOIN receipt_relations AS parent ON parent.oid = inheritance.inhparent
-       )
-       SELECT relation.oid
-       FROM receipt_relations
-       JOIN pg_catalog.pg_class AS relation ON relation.oid = receipt_relations.oid
-       WHERE relation.relkind NOT IN ('r', 'p') OR relation.relpersistence <> 'p'
-         OR (NOT receipt_relations.is_root AND NOT relation.relispartition)
-       LIMIT 1`,
-      [schema]
-    )) as { rows: { oid: number }[] }
-    if (incompatiblePartitions.length > 0) throw new E_RECEIPT_SCHEMA()
+    await assertPostgresReceiptTable(trx, schema, rows[0].relation_id)
     await trx.rawQuery(`
       SELECT id, scope_id, command_id, operation, request_key, payload_hash, state,
              result, created_at, updated_at
@@ -74,21 +55,14 @@ export async function resolvePostgresReceiptTable(
         ON scope_collation.oid = scope_column.attcollation
       JOIN pg_catalog.pg_collation AS identity_collation
         ON identity_collation.oid = identity_column.attcollation
-      JOIN pg_catalog.pg_collation AS index_collation_0
-        ON index_collation_0.oid = idx.indcollation[0]
-      JOIN pg_catalog.pg_collation AS index_collation_1
-        ON index_collation_1.oid = idx.indcollation[1]
       JOIN pg_catalog.pg_am AS btree ON btree.amname = 'btree'
-      JOIN pg_catalog.pg_opclass AS operation_class_0
-        ON operation_class_0.oid = idx.indclass[0]
-      JOIN pg_catalog.pg_opclass AS identity_class_1
-        ON identity_class_1.oid = idx.indclass[1]
-      JOIN pg_catalog.pg_opclass AS identity_class_0
-        ON identity_class_0.oid = idx.indclass[0]
-      JOIN pg_catalog.pg_opclass AS operation_class_1
-        ON operation_class_1.oid = idx.indclass[1]
       WHERE namespace.nspname = ? AND relation.relname = 'request_receipts'
         AND idx.indisunique AND idx.indisvalid AND idx.indislive AND idx.indimmediate
+        AND NOT EXISTS (
+          SELECT FROM pg_catalog.pg_index AS incompatible
+          WHERE incompatible.indrelid = relation.oid AND incompatible.indislive
+            AND incompatible.indisready AND NOT incompatible.indimmediate
+        )
         AND idx.indpred IS NULL AND idx.indnkeyatts = 2
         AND operation_column.atttypid IN ('text'::pg_catalog.regtype, 'character varying'::pg_catalog.regtype)
         AND scope_column.atttypid IN ('text'::pg_catalog.regtype, 'character varying'::pg_catalog.regtype)
@@ -99,51 +73,91 @@ export async function resolvePostgresReceiptTable(
         AND operation_collation.collisdeterministic
         AND scope_collation.collisdeterministic
         AND identity_collation.collisdeterministic
-        AND index_collation_0.collisdeterministic
-        AND index_collation_1.collisdeterministic
-        AND (
-          (idx.indkey[0] = operation_column.attnum AND idx.indkey[1] = identity_column.attnum
-            AND operation_class_0.opcmethod = btree.oid
-            AND operation_class_0.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
-            AND operation_class_0.opcdefault
-            AND operation_class_0.opcname IN ('text_ops', 'varchar_ops')
-            AND (operation_class_0.opcintype = operation_column.atttypid
-              OR (operation_column.atttypid = 'character varying'::pg_catalog.regtype
-                AND operation_class_0.opcintype = 'text'::pg_catalog.regtype))
-            AND identity_class_1.opcmethod = btree.oid
-            AND identity_class_1.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
-            AND identity_class_1.opcdefault
-            AND identity_class_1.opcname IN ('text_ops', 'varchar_ops')
-            AND (identity_class_1.opcintype = identity_column.atttypid
-              OR (identity_column.atttypid = 'character varying'::pg_catalog.regtype
-                AND identity_class_1.opcintype = 'text'::pg_catalog.regtype)))
-          OR
-          (idx.indkey[1] = operation_column.attnum AND idx.indkey[0] = identity_column.attnum
-            AND operation_class_1.opcmethod = btree.oid
-            AND operation_class_1.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
-            AND operation_class_1.opcdefault
-            AND operation_class_1.opcname IN ('text_ops', 'varchar_ops')
-            AND (operation_class_1.opcintype = operation_column.atttypid
-              OR (operation_column.atttypid = 'character varying'::pg_catalog.regtype
-                AND operation_class_1.opcintype = 'text'::pg_catalog.regtype))
-            AND identity_class_0.opcmethod = btree.oid
-            AND identity_class_0.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
-            AND identity_class_0.opcdefault
-            AND identity_class_0.opcname IN ('text_ops', 'varchar_ops')
-            AND (identity_class_0.opcintype = identity_column.atttypid
-              OR (identity_column.atttypid = 'character varying'::pg_catalog.regtype
-                AND identity_class_0.opcintype = 'text'::pg_catalog.regtype)))
+        AND NOT EXISTS (
+          SELECT
+          FROM (VALUES (0), (1)) AS key(position)
+          LEFT JOIN pg_catalog.pg_attribute AS key_column
+            ON key_column.attrelid = relation.oid AND key_column.attnum = idx.indkey[key.position]
+            AND key_column.attnum IN (operation_column.attnum, identity_column.attnum)
+          LEFT JOIN pg_catalog.pg_opclass AS key_class ON key_class.oid = idx.indclass[key.position]
+            AND key_class.opcmethod = btree.oid
+            AND key_class.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
+            AND key_class.opcdefault AND key_class.opcname IN ('text_ops', 'varchar_ops')
+            AND (key_class.opcintype = key_column.atttypid
+              OR (key_column.atttypid = 'character varying'::pg_catalog.regtype
+                AND key_class.opcintype = 'text'::pg_catalog.regtype))
+          WHERE key_class.oid IS NULL
+            OR idx.indcollation[key.position] <> key_column.attcollation
         )
+        AND idx.indkey[0] <> idx.indkey[1]
     `,
       [schema, maxIdentityBytes ?? 0, maxIdentityBytes ?? 0, maxIdentityBytes ?? 0]
     )) as { rows: { identity_column: string }[] }
     const identities = new Set(indexes.map(({ identity_column }) => identity_column))
     if (!identities.has('command_id') || !identities.has('request_key'))
       throw new E_RECEIPT_SCHEMA()
-    return table
+    return { table, schema, relationId: rows[0].relation_id }
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException
     if (code === '42P01' || code === '42703') throw new E_RECEIPT_SCHEMA()
     throw error
   }
+}
+
+/** Rechecks the qualified name and inheritance shape against the locked relation. */
+export async function assertPostgresReceiptTable(
+  trx: TransactionClientContract,
+  schema: string,
+  relationId: string
+) {
+  const { rows } = (await trx.rawQuery(
+    `WITH RECURSIVE receipt_relations(oid, is_root) AS (
+       SELECT relation.oid, true
+       FROM pg_catalog.pg_class AS relation
+       JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+       WHERE namespace.nspname = ? AND relation.relname = 'request_receipts'
+         AND relation.oid = ?::pg_catalog.oid
+       UNION ALL
+       SELECT inheritance.inhrelid, false
+       FROM pg_catalog.pg_inherits AS inheritance
+       JOIN receipt_relations AS parent ON parent.oid = inheritance.inhparent
+     )
+     SELECT EXISTS (SELECT FROM receipt_relations WHERE is_root) AS found,
+            EXISTS (
+              SELECT FROM receipt_relations
+              JOIN pg_catalog.pg_class AS relation ON relation.oid = receipt_relations.oid
+              WHERE relation.relkind NOT IN ('r', 'p') OR relation.relpersistence <> 'p'
+                OR (NOT receipt_relations.is_root AND NOT relation.relispartition)
+            ) AS incompatible`,
+    [schema, relationId]
+  )) as { rows: { found: boolean; incompatible: boolean }[] }
+  if (!rows[0].found || rows[0].incompatible) throw new E_RECEIPT_SCHEMA()
+}
+
+/** Classifies an immediate uniqueness error raised by the receipt insert itself. */
+export async function isPostgresIdentityConflict(trx: TransactionClientContract, error: unknown) {
+  const { schema, table, constraint } = error as {
+    schema?: string
+    table?: string
+    constraint?: string
+  }
+  if (!schema || !table || !constraint) return false
+  const { rows } = (await trx.rawQuery(
+    `SELECT EXISTS (
+       SELECT FROM pg_catalog.pg_class AS index_relation
+       JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = index_relation.relnamespace
+       JOIN pg_catalog.pg_index AS idx ON idx.indexrelid = index_relation.oid
+       JOIN pg_catalog.pg_class AS relation ON relation.oid = idx.indrelid
+       LEFT JOIN pg_catalog.pg_attribute AS first
+         ON first.attrelid = relation.oid AND first.attnum = idx.indkey[0]
+       LEFT JOIN pg_catalog.pg_attribute AS second
+         ON second.attrelid = relation.oid AND second.attnum = idx.indkey[1]
+       WHERE namespace.nspname = ? AND relation.relname = ? AND index_relation.relname = ?
+         AND idx.indnkeyatts = 2 AND idx.indpred IS NULL
+         AND ((first.attname = 'operation' AND second.attname IN ('command_id', 'request_key'))
+           OR (second.attname = 'operation' AND first.attname IN ('command_id', 'request_key')))
+     ) AS identity_conflict`,
+    [schema, table, constraint]
+  )) as { rows: { identity_conflict: boolean }[] }
+  return rows[0].identity_conflict
 }

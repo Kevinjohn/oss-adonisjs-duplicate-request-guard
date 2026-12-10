@@ -89,6 +89,34 @@ test('a PostgreSQL integration spec runs with PostgreSQL 16 without the coverage
   )
 })
 
+test('PostgreSQL routing selects an existing integration spec for the shared watcher and launcher', ({
+  assert,
+}) => {
+  for (const changed of ['src/connection_watcher.ts', 'bin/pg.sh']) {
+    assert.deepEqual(
+      listRunnableSteps(planChangedChecks(makeChangedPaths(changed)))[
+        'postgres tests (Docker required)'
+      ],
+      ['pnpm', 'test:pg', '--files=tests/postgres.spec.ts']
+    )
+    assert.isUndefined(
+      listRunnableSteps(
+        planChangedChecks([
+          { path: changed, deleted: false },
+          { path: 'tests/postgres.spec.ts', deleted: true },
+        ])
+      )['postgres tests (Docker required)']
+    )
+    assert.isUndefined(
+      listRunnableSteps(
+        planChangedChecks(makeChangedPaths(changed), {
+          postgresSpecAvailable: false,
+        })
+      )['postgres tests (Docker required)']
+    )
+  }
+})
+
 test('fixture-only changes identify the opt-in check and leave out standalone tests and build', ({
   assert,
 }) => {

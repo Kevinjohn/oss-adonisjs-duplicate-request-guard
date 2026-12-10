@@ -12,6 +12,7 @@ export interface ChangedCheckStep {
   countsTests?: boolean
   /** Fail when the step executes no tests: its file filter is wrong. */
   requiresTests?: boolean
+  ownsPostgresContainer?: boolean
 }
 
 export interface SkippedCheckStep {
@@ -60,26 +61,30 @@ function isOutsidePackage(path: string): boolean {
 export interface PlanOptions {
   /** Leave out whole suites and builds: one shared run covers them for a batch. */
   static?: boolean
+  postgresSpecAvailable?: boolean
 }
 
 /** Map the changed files to the repository scripts that check them. */
 export function planChangedChecks(
   changes: ChangedFile[],
-  { static: staticOnly = false }: PlanOptions = {}
+  { static: staticOnly = false, postgresSpecAvailable = true }: PlanOptions = {}
 ): PlannedCheckStep[] {
   const paths = changes.map((change) => change.path)
   const present = changes.filter((change) => !change.deleted).map((change) => change.path)
   const formattable = present.filter((path) => path !== 'pnpm-lock.yaml')
   const specs = present.filter(isSpec)
-  const postgresSpecs = specs.filter((path) => path === 'tests/postgres.spec.ts')
-  const postgresSpecSet = new Set<string>(postgresSpecs)
-  const defaultSpecs = specs.filter((path) => !postgresSpecSet.has(path))
+  const postgresSpec = 'tests/postgres.spec.ts'
+  const defaultSpecs = specs.filter((path) => path !== postgresSpec)
+  const postgresSpecDeleted = changes.some(({ path, deleted }) => deleted && path === postgresSpec)
+  const postgresSpecChanged = specs.includes(postgresSpec)
   const postgresInputs = paths.some(
     (path) =>
       path === 'src/receipts.ts' ||
+      path === 'src/connection_watcher.ts' ||
+      path === 'bin/pg.sh' ||
       /^src\/postgres_.+\.ts$/.test(path) ||
       path === 'tests/helpers/postgres_database.ts' ||
-      path === 'tests/postgres.spec.ts' ||
+      dependencyFiles.includes(path) ||
       path === 'stubs/make/migration/create_request_receipts_table.stub'
   )
   const standalonePaths = paths.filter((path) => !isAccountKitIntegration(path))
@@ -108,7 +113,7 @@ export function planChangedChecks(
       : buildCheckStep(when, reason, label, command, stepOptions)
   const specsOnly = buildCheckStep(
     defaultSpecs.length > 0,
-    defaultSpecs.length > 0 ? 'no test files changed' : 'no default test files changed',
+    'no default test files changed',
     'tests',
     ['pnpm', 'quick:test', ...defaultSpecs.map((path) => `--files=${path}`)],
     { countsTests: true, requiresTests: true }
@@ -157,21 +162,13 @@ export function planChangedChecks(
               requiresTests: true,
             },
           ]),
-    postgresSpecs.length > 0
-      ? buildCheckStep(
-          true,
-          'no PostgreSQL specs changed',
-          'postgres tests (Docker required)',
-          ['pnpm', 'test:pg', ...postgresSpecs.map((path) => `--files=${path}`)],
-          { countsTests: true, requiresTests: true }
-        )
-      : buildSuiteStep(
-          postgresInputs,
-          'no PostgreSQL integration input changed',
-          'postgres tests (Docker required)',
-          ['pnpm', 'test:pg', '--files=tests/postgres.spec.ts'],
-          { countsTests: true, requiresTests: true }
-        ),
+    (postgresSpecChanged ? buildCheckStep : buildSuiteStep)(
+      postgresSpecAvailable && !postgresSpecDeleted && (postgresSpecChanged || postgresInputs),
+      'no available PostgreSQL integration test selected',
+      'postgres tests (Docker required)',
+      ['pnpm', 'test:pg', `--files=${postgresSpec}`],
+      { countsTests: true, requiresTests: true, ownsPostgresContainer: true }
+    ),
     buildSuiteStep(packageChanged, 'no package source changed', 'build', ['pnpm', 'build']),
     buildSuiteStep(docsChanged, 'no documentation inputs changed', 'docs:build', [
       'pnpm',

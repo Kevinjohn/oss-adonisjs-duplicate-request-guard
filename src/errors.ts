@@ -108,10 +108,19 @@ export class ReceiptSchemaException extends Exception {
   static message =
     'The request_receipts table does not match the current migration; write a migration that brings it in line with the current stub (configure never rewrites an existing migration)'
 
-  constructor() {
-    super()
+  constructor(message?: string) {
+    super(message)
   }
 }
+
+/** Receipt arbitration lost its matching row to concurrent maintenance or a new reservation. */
+export class ReceiptRetryException extends Exception {
+  static code = 'E_RECEIPT_RETRY'
+  static status = 409
+  static message = 'Receipt changed during reservation; retry the command with the same identity'
+}
+
+export const E_RECEIPT_RETRY = ReceiptRetryException
 
 /** A persisted receipt contains an unknown lifecycle state. */
 export class ReceiptCorruptException extends Exception {
