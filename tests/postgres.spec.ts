@@ -518,10 +518,7 @@ if (postgresEnabled) {
         } catch {
           // A failed transaction remains recoverable through the host's earlier savepoint.
         }
-        assert.equal(
-          await code(guard.executeIn(trx, guarded, makeOperationInput(10))),
-          'E_TRANSACTION_LOST'
-        )
+        assert.equal(await code(guard.executeIn(trx, guarded, makeOperationInput(10))), '25P02')
         await trx.rawQuery('ROLLBACK TO SAVEPOINT host_recovery')
         const afterRecovery = await guard.executeIn(trx, guarded, makeOperationInput(10))
         assert.isFalse(afterRecovery.replayed)
@@ -555,6 +552,28 @@ if (postgresEnabled) {
           await trx.rollback()
         })
       }
+
+      await client.transaction(async (trx) => {
+        guard.assertSupportedConnection(trx)
+        await trx.rawQuery('SAVEPOINT host_recovery')
+        const { rows: originalRows } = (await trx.rawQuery(
+          'SELECT pg_catalog.pg_current_xact_id()::text AS transaction_id'
+        )) as { rows: { transaction_id: string }[] }
+        try {
+          await trx.rawQuery('COMMIT; BEGIN; SAVEPOINT host_recovery; SELECT 1 / 0')
+        } catch {
+          // The boundary batch commits the original owner before the replacement fails.
+        }
+        await trx.rawQuery('ROLLBACK TO SAVEPOINT host_recovery')
+        const { rows: replacementRows } = (await trx.rawQuery(
+          'SELECT pg_catalog.pg_current_xact_id()::text AS transaction_id'
+        )) as { rows: { transaction_id: string }[] }
+        assert.notEqual(replacementRows[0].transaction_id, originalRows[0].transaction_id)
+        assert.equal(
+          await code(guard.executeIn(trx, guarded, makeOperationInput(14))),
+          'E_TRANSACTION_LOST'
+        )
+      })
       assert.equal(accessCalls, 5)
     })
 

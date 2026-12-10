@@ -32,6 +32,16 @@ test('PostgreSQL transaction scanner recognizes boundaries and savepoint variant
       { kind: 'release', savepoint: 'a"b' },
     ]
   )
+  assert.deepEqual(
+    transactionCommands(
+      'SAVEPOINT a©; ROLLBACK TO a©; SELECT $tag©$ COMMIT;$tag©$; -- comment\rCOMMIT'
+    ),
+    [
+      { kind: 'savepoint', savepoint: 'a©' },
+      { kind: 'rollback_to', savepoint: 'a©' },
+      { kind: 'end' },
+    ]
+  )
 })
 
 test('PostgreSQL transaction scanner ignores commands inside SQL literals and comments', ({
@@ -212,6 +222,9 @@ test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed trans
   emptyStack.queries.emit('query', releaseMissing)
   emptyStack.queries.emit('query-response', {}, releaseMissing)
   assert.isTrue(emptyStack.watcher.isOpen(emptyStack.connection))
+  const directRollback = emptyStack.query('ROLLBACK TO absent', false)
+  emptyStack.queries.emit('query', directRollback)
+  assert.isTrue(emptyStack.watcher.isOpen(emptyStack.connection))
 
   const unverified = makeWatcherHarness(null)
   const observe = (sql: string) => {
@@ -287,6 +300,57 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   recoverable.queries.emit('query-response', {}, rollback)
   assert.isTrue(await recoverable.watcher.verifyTransaction(ownerTrx, recoverable.connection))
   assert.isTrue(recoverable.watcher.isOpen(recoverable.connection))
+
+  const ambiguous = makeWatcherHarness()
+  const originalOwner = {
+    rawQuery: async () => ({ rows: [{ transaction_id: '43' }] }),
+  } as unknown as TransactionClientContract
+  const establishOwner = ambiguous.query('SAVEPOINT host_before')
+  ambiguous.queries.emit('query', establishOwner)
+  ambiguous.queries.emit('query-response', {}, establishOwner)
+  assert.isTrue(await ambiguous.watcher.verifyTransaction(originalOwner, ambiguous.connection))
+  ambiguous.setStatus('E')
+  const partialBoundary = ambiguous.query('COMMIT; BEGIN; SAVEPOINT host_recovery; SELECT 1 / 0')
+  ambiguous.queries.emit('query', partialBoundary)
+  ambiguous.queries.emit(
+    'query-error',
+    Object.assign(new Error('division by zero'), { code: '22012' }),
+    partialBoundary
+  )
+  assert.isUndefined(ambiguous.watcher.failedTransactionError(ambiguous.connection))
+  ambiguous.setStatus('T')
+  const rollbackReplacement = ambiguous.query('ROLLBACK TO SAVEPOINT host_recovery')
+  ambiguous.queries.emit('query', rollbackReplacement)
+  ambiguous.queries.emit('query-response', {}, rollbackReplacement)
+  const replacementOwner = {
+    rawQuery: async () => ({ rows: [{ transaction_id: '44' }] }),
+  } as unknown as TransactionClientContract
+  assert.isFalse(await ambiguous.watcher.verifyTransaction(replacementOwner, ambiguous.connection))
+  assert.isTrue(ambiguous.watcher.isLost(ambiguous.connection))
+
+  const noOriginalXid = makeWatcherHarness()
+  const uncertainBoundary = noOriginalXid.query('COMMIT; BEGIN; SAVEPOINT recovery; SELECT 1 / 0')
+  noOriginalXid.queries.emit('query', uncertainBoundary)
+  noOriginalXid.setStatus('E')
+  noOriginalXid.queries.emit(
+    'query-error',
+    Object.assign(new Error('division by zero'), { code: '22012' }),
+    uncertainBoundary
+  )
+  noOriginalXid.setStatus('T')
+  const recover = noOriginalXid.query('ROLLBACK TO recovery')
+  noOriginalXid.queries.emit('query', recover)
+  noOriginalXid.queries.emit('query-response', {}, recover)
+  let probed = false
+  const unowned = {
+    rawQuery: async () => {
+      probed = true
+      return { rows: [{ transaction_id: '44' }] }
+    },
+  } as unknown as TransactionClientContract
+  assert.isFalse(await noOriginalXid.watcher.verifyTransaction(unowned, noOriginalXid.connection))
+  assert.isTrue(noOriginalXid.watcher.isLost(noOriginalXid.connection))
+  assert.isFalse(probed)
 
   const failed = makeWatcherHarness('I')
   const query = failed.query('SELECT failed')

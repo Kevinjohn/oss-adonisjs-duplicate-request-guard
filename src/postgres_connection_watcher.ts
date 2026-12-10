@@ -2,7 +2,13 @@ import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { DriverConnection, KnexClient, KnexQuery } from './connection_watcher.ts'
 
 type Lease = 'open' | 'unknown' | 'lost'
-type Observation = { lease: Lease; transactionId?: string; savepoints: string[]; failed?: boolean }
+type Observation = {
+  lease: Lease
+  transactionId?: string
+  savepoints: string[]
+  failed?: boolean
+  confirmOwner?: boolean
+}
 
 type TransactionCommand = {
   kind: 'begin' | 'end' | 'rollback_to' | 'savepoint' | 'release'
@@ -67,7 +73,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
     }
     if (character === '-' && next === '-') {
       index += 2
-      while (index < sql.length && sql[index] !== '\n') index++
+      while (index < sql.length && sql[index] !== '\n' && sql[index] !== '\r') index++
       continue
     }
     if (character === '/' && next === '*') {
@@ -123,7 +129,9 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       continue
     }
     if (character === '$') {
-      const match = sql.slice(index).match(/^\$[A-Za-z_][A-Za-z_0-9]*\$|^\$\$/)
+      const match = sql
+        .slice(index)
+        .match(/^\$[A-Za-z_\u0080-\u{10FFFF}][A-Za-z_0-9\u0080-\u{10FFFF}]*\$|^\$\$/u)
       if (match) {
         dollarQuote = match[0]
         index += dollarQuote.length
@@ -136,12 +144,12 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       continue
     }
     const codePoint = String.fromCodePoint(sql.codePointAt(index)!)
-    if (/[A-Za-z_\p{L}]/u.test(codePoint)) {
+    if (/[A-Za-z_]/.test(codePoint) || codePoint.codePointAt(0)! >= 0x80) {
       const start = index
       index += codePoint.length
       while (index < sql.length) {
         const nextCodePoint = String.fromCodePoint(sql.codePointAt(index)!)
-        if (!/[A-Za-z_0-9$\p{L}\p{M}\p{N}]/u.test(nextCodePoint)) break
+        if (!/[A-Za-z_0-9$]/.test(nextCodePoint) && nextCodePoint.codePointAt(0)! < 0x80) break
         index += nextCodePoint.length
       }
       if (tokens.length < 5) tokens.push(sql.slice(start, index).toLowerCase())
@@ -170,7 +178,8 @@ export class PostgresConnectionWatcher {
   #canConfirmOpen(observation: Observation, connection: DriverConnection | undefined) {
     const status = transactionStatus(connection ?? ({} as DriverConnection))
     return (
-      status === 'T' || (status !== 'I' && status !== 'E' && Boolean(observation.transactionId))
+      !observation.confirmOwner &&
+      (status === 'T' || (status !== 'I' && status !== 'E' && Boolean(observation.transactionId)))
     )
   }
 
@@ -283,6 +292,9 @@ export class PostgresConnectionWatcher {
       }
       const commands = transactionCommands(query.sql)
       if (commands.length > 0) {
+        if (commands.some(({ kind }) => kind === 'end')) {
+          observation.confirmOwner = true
+        }
         const status = transactionStatus(queryConnection(query) ?? ({} as DriverConnection))
         if (
           !('queryContext' in query) &&
@@ -341,6 +353,10 @@ export class PostgresConnectionWatcher {
       return false
     }
     if (status === 'E') return false
+    if (observation.confirmOwner && !observation.transactionId) {
+      observation.lease = 'lost'
+      return false
+    }
     if (observation.lease === 'open' && observation.transactionId) return true
     try {
       const { rows } = (await trx.rawQuery(
@@ -355,6 +371,7 @@ export class PostgresConnectionWatcher {
         return false
       }
       observation.transactionId = transactionId
+      observation.confirmOwner = false
       observation.lease = 'open'
       return true
     } catch (error) {
@@ -378,7 +395,7 @@ export class PostgresConnectionWatcher {
 
   failedTransactionError(connection: DriverConnection) {
     const observation = this.#bindings.get(connection)
-    if (observation?.lease === 'lost') return undefined
+    if (observation?.lease === 'lost' || observation?.confirmOwner) return undefined
     if (
       observation?.failed ||
       (transactionStatus(connection) === 'E' && observation?.transactionId)
