@@ -975,6 +975,34 @@ if (postgresEnabled) {
       })
     })
 
+    test('refuses authorization after a routine signature and a host transaction replacement', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      guard.assertSupportedConnection(client)
+      await client.rawQuery('CREATE DOMAIN atomic AS integer')
+      let accessCalls = 0
+      const guarded = {
+        ...basicOperation,
+        authorizeAccess: () => {
+          accessCalls++
+        },
+      }
+      await client.transaction(async (trx) => {
+        await trx.rawQuery(`
+          CREATE FUNCTION signature_example(begin atomic) RETURNS integer LANGUAGE SQL AS 'SELECT 1';
+          SAVEPOINT host_checkpoint;
+          COMMIT; BEGIN;
+        `)
+        assert.equal(
+          await code(guard.executeIn(trx, guarded, makeOperationInput(1))),
+          'E_TRANSACTION_LOST'
+        )
+        assert.equal(accessCalls, 0)
+        assert.equal(await countRows(trx, 'notes'), 0)
+      })
+    })
+
     test('cleans the original owner when rollback-to precedes an error and an unexecuted commit', async ({
       assert,
     }) => {

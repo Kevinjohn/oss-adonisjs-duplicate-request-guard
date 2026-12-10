@@ -79,6 +79,20 @@ test('recognizes SQL routine bodies without treating CREATE TABLE names as an at
   )
 })
 
+test('routine argument and return declarations do not swallow transaction statements', ({
+  assert,
+}) => {
+  assert.deepEqual(
+    transactionCommands(`
+      CREATE FUNCTION signature_example(begin atomic) RETURNS integer LANGUAGE SQL AS 'SELECT 1';
+      SAVEPOINT host_checkpoint;
+      CREATE FUNCTION result_example() RETURNS TABLE(begin atomic) LANGUAGE SQL AS 'SELECT NULL::atomic';
+      COMMIT; BEGIN;
+    `),
+    [{ kind: 'savepoint', savepoint: 'host_checkpoint' }, { kind: 'end' }, { kind: 'begin' }]
+  )
+})
+
 function makeWatcherHarness(
   status: 'I' | 'T' | 'E' | null | (() => 'I' | 'T' | 'E' | null) = 'T',
   exposesProtocol = true
@@ -577,4 +591,29 @@ test('protocol completion distinguishes failed batches with executed and skipped
       observed === 'skipped'
     )
   }
+})
+
+test('backend boundaries invalidate cached ownership even when the scanner found no commands', async ({
+  assert,
+}) => {
+  const harness = makeWatcherHarness()
+  let transactionId = 'original'
+  let identityProbes = 0
+  const trx = {
+    rawQuery: async () => {
+      identityProbes++
+      return { rows: [{ transaction_id: transactionId }] }
+    },
+  } as unknown as TransactionClientContract
+  assert.isTrue(await harness.watcher.verifyTransaction(trx, harness.connection))
+  const statement = harness.query('SELECT legacy_statement()')
+  harness.queries.emit('query', statement)
+  harness.protocol.emit('commandComplete', { text: 'COMMIT' })
+  harness.protocol.emit('commandComplete', { text: 'BEGIN' })
+  transactionId = 'successor'
+  harness.queries.emit('query-response', { command: 'SELECT' }, statement)
+  assert.isFalse(harness.watcher.isOpen(harness.connection))
+  assert.isFalse(await harness.watcher.verifyTransaction(trx, harness.connection))
+  assert.equal(identityProbes, 2)
+  assert.isTrue(harness.watcher.isLost(harness.connection))
 })

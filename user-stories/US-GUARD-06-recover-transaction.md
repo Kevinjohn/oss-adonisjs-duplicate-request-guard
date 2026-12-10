@@ -6,7 +6,7 @@ As the host transaction owner, I want to recognise when the database has ended m
 **Access:** Host application using a supported Lucid connection.
 **Entry:** A failed deduplicated call, or a subsequent `requestDeduplicator.executeIn(trx, operation, input)` on the affected client.
 **Documentation:** [Transaction contracts](../README.md#contracts)
-**Source:** [Connection watcher](../src/connection_watcher.ts), [transaction admission](../src/receipts.ts#L412)
+**Source:** [Connection watcher](../src/connection_watcher.ts), [transaction admission](../src/receipts.ts#L417)
 **Coverage:** [SQLite transaction loss and recovery](../tests/lost_transaction.spec.ts), [PostgreSQL receipts](../tests/postgres.spec.ts)
 
 ## Acceptance criteria
@@ -62,6 +62,6 @@ flowchart TD
     V -->|Lost| H
 ```
 
-**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L79), [#bindOpenTransaction](../src/receipts.ts#L412), [#assertLive](../src/receipts.ts#L451), [#runClaimed](../src/receipts.ts#L557), [E_TRANSACTION_LOST](../src/errors.ts#L188).
+**Code references:** [ConnectionWatcher.watch](../src/connection_watcher.ts#L79), [#bindOpenTransaction](../src/receipts.ts#L417), [#assertLive](../src/receipts.ts#L456), [#runClaimed](../src/receipts.ts#L562), [E_TRANSACTION_LOST](../src/errors.ts#L188).
 
 If an early commit left a durable pending receipt, the operator investigates and may remove it through [US-GUARD-07](US-GUARD-07-recover-pending-receipt.md) before the host resumes the action.

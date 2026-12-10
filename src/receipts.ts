@@ -196,8 +196,8 @@ function identityCollation(trx: TransactionClientContract) {
   return isPostgres(trx) ? '' : ' COLLATE BINARY'
 }
 
-function exactText(trx: TransactionClientContract, column: 'id' | 'state') {
-  return isPostgres(trx) ? `${column}::text COLLATE pg_catalog."C"` : `${column} COLLATE BINARY`
+function postgresExactText(column: 'id' | 'state') {
+  return `${column}::text COLLATE pg_catalog."C"`
 }
 
 /** The receipt to complete and the serialised result to store in it. */
@@ -216,13 +216,18 @@ export async function completeReceipt(
   { namespace, commandId, serialized }: CompleteReceiptInput,
   table = QUALIFIED_RECEIPTS_TABLE
 ) {
+  const receipt = trx
+    .from(receiptTableReference(trx, table))
+    .whereRaw(`operation${identityCollation(trx)} = ?`, [namespace])
+    .whereRaw(`command_id${identityCollation(trx)} = ?`, [commandId])
+  if (isPostgres(trx)) void receipt.whereRaw(`${postgresExactText('state')} = 'pending'`)
+  else void receipt.where('state', 'pending')
   const updatedRowCount = Number(
-    await trx
-      .from(receiptTableReference(trx, table))
-      .whereRaw(`operation${identityCollation(trx)} = ?`, [namespace])
-      .whereRaw(`command_id${identityCollation(trx)} = ?`, [commandId])
-      .whereRaw(`${exactText(trx, 'state')} = 'pending'`)
-      .update({ state: 'completed', result: serialized, updated_at: new Date().toISOString() })
+    await receipt.update({
+      state: 'completed',
+      result: serialized,
+      updated_at: new Date().toISOString(),
+    })
   )
   if (updatedRowCount !== 1) {
     debug('%j', { code: 'E_RECEIPT_NOT_PENDING', updatedRowCount: Math.min(updatedRowCount, 2) })
@@ -933,7 +938,8 @@ class RequestDeduplicator {
       trx: TransactionClientContract,
       query: DatabaseQueryBuilderContract
     ) => {
-      void query.whereRaw(`${exactText(trx, 'state')} = 'completed'`)
+      if (isPostgres(trx)) void query.whereRaw(`${postgresExactText('state')} = 'completed'`)
+      else void query.where('state', 'completed')
       // Stored timestamps have four-digit years. A year above 9999 is written "+YYYYYY", which sorts
       // before them as text, yet every stored receipt is older. (A year before 0 sorts first and
       // deletes nothing, which is also right.)
@@ -950,7 +956,7 @@ class RequestDeduplicator {
           const result = (await trx.rawQuery(
             `WITH batch AS (
                SELECT tableoid, ctid FROM ${table}
-               WHERE ${exactText(trx, 'state')} = 'completed'${cutoffPredicate}
+               WHERE ${postgresExactText('state')} = 'completed'${cutoffPredicate}
                ORDER BY updated_at, id
                LIMIT ? FOR UPDATE
              )
@@ -1020,10 +1026,13 @@ class RequestDeduplicator {
     }
     this.assertSupportedConnection(client)
     return this.#withLockedReceipts(client, async (trx, table) => {
+      const postgres = isPostgres(trx)
+      const id = postgres ? postgresExactText('id') : 'id COLLATE BINARY'
+      const state = postgres ? postgresExactText('state') : 'state COLLATE BINARY'
       const deleted = await trx
         .from(receiptTableReference(trx, table))
-        .whereRaw(`${exactText(trx, 'id')} = ?`, [receiptId])
-        .whereRaw(`${exactText(trx, 'state')} = 'pending'`)
+        .whereRaw(`${id} = ?`, [receiptId])
+        .whereRaw(`${state} = 'pending'`)
         .whereNull('result')
         .delete()
       const count = Number(deleted)

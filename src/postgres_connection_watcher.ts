@@ -12,6 +12,7 @@ type Observation = {
   lastQuery?: {
     sql: string
     commands: TransactionCommand[]
+    hasEnd: boolean
     protocol?: { next: number; mayHaveEnded: boolean }
   }
 }
@@ -71,6 +72,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
   let index = 0
   let blockDepth = 0
   let dollarQuote = ''
+  let parentheses = 0
   let atomicDepth = 0
   let caseDepth = 0
   let previousWord = ''
@@ -105,6 +107,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       commands.push({ kind: 'release', savepoint: name(second === 'savepoint' ? third : second) })
     }
     tokens.length = 0
+    parentheses = 0
     previousWord = ''
   }
 
@@ -220,7 +223,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
         const word = sql.slice(start, index).toLowerCase()
         // A SQL-standard routine body is part of CREATE, with one backend completion tag.
         if (routine) {
-          if (previousWord === 'begin' && word === 'atomic') atomicDepth++
+          if (parentheses === 0 && previousWord === 'begin' && word === 'atomic') atomicDepth++
           else if (atomicDepth > 0) {
             if (word === 'case') caseDepth++
             else if (word === 'end') {
@@ -234,6 +237,8 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       }
       continue
     }
+    if (character === '(') parentheses++
+    else if (character === ')') parentheses--
     if (previousWord && character.trim()) previousWord = ''
     index++
   }
@@ -264,13 +269,20 @@ export class PostgresConnectionWatcher {
     if (!connection.connection || this.#watchedProtocols.has(connection)) return
     this.#watchedProtocols.add(connection)
     connection.connection.on('commandComplete', ({ text }) => {
-      const pending = this.#bindings.get(connection)?.lastQuery
+      const observation = this.#bindings.get(connection)
+      if (!observation || observation.lease === 'lost') return
+      const pending = observation.lastQuery
       if (!pending?.protocol) return
       const tag = text.toUpperCase()
       if (!isTransactionCommandTag(tag)) return
       const command = pending.commands[pending.protocol.next]
       if (!command || !commandTagMatches(command.kind, tag)) {
         pending.protocol.mayHaveEnded = true
+        // The backend can confirm a boundary the lexical scan omitted. Require proof
+        // of ownership before any later guard callback or cleanup uses this connection.
+        observation.confirmOwner = true
+        observation.confirmationInherited = true
+        observation.lease = 'unknown'
       } else {
         pending.protocol.next++
         if (command.kind === 'end') pending.protocol.mayHaveEnded = true
@@ -398,7 +410,8 @@ export class PostgresConnectionWatcher {
       observation.lastQuery = {
         sql: query.sql,
         commands,
-        protocol: hasEnd && connection?.connection ? { next: 0, mayHaveEnded: false } : undefined,
+        hasEnd,
+        protocol: connection?.connection ? { next: 0, mayHaveEnded: false } : undefined,
       }
       if (commands.length > 0) {
         if (hasEnd) {
@@ -425,7 +438,11 @@ export class PostgresConnectionWatcher {
       const code = (error as NodeJS.ErrnoException).code
       const status = transactionStatus(connection ?? ({} as DriverConnection))
       const pending = observation.lastQuery
-      if (pending?.sql === query.sql && pending.protocol?.mayHaveEnded === false) {
+      if (
+        pending?.sql === query.sql &&
+        pending.hasEnd &&
+        pending.protocol?.mayHaveEnded === false
+      ) {
         observation.confirmOwner = observation.confirmationInherited
         observation.confirmationInherited = false
       }
@@ -456,6 +473,7 @@ export class PostgresConnectionWatcher {
       } else if (
         observation.confirmOwner &&
         !observation.confirmationInherited &&
+        !pending?.protocol?.mayHaveEnded &&
         tags.every((tag) => !isTransactionCommandTag(tag))
       ) {
         // A non-transaction command tag disproves lexical boundaries in constructs such as a
