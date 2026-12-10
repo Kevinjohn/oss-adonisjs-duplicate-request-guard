@@ -113,7 +113,9 @@ test('a story edit is formatted and tested without building the package', ({ ass
 })
 
 test('a documentation-only change checks source links and builds the site', ({ assert }) => {
-  const commands = listRunnableSteps(planChangedChecks(makeChangedPaths('CONTRIBUTING.md')))
+  const commands = listRunnableSteps(
+    planChangedChecks(makeChangedPaths('docs/guide/transactions.md'))
+  )
 
   assert.deepEqual(commands['docs:check'], ['pnpm', 'docs:check'])
   assert.deepEqual(commands['docs:build'], ['pnpm', 'docs:build'])

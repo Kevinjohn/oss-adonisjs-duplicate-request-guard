@@ -225,6 +225,15 @@ export async function checkDocumentation(root: string, files?: string[]): Promis
           .filter((file) => Boolean(file) && file !== 'CHANGELOG.md')
       ),
     ].sort()
+  const deleted = files
+    ? new Set<string>()
+    : new Set(
+        execFileSync(
+          'git',
+          ['diff-files', '--name-only', '--no-renames', '--diff-filter=D', '-z', '--', '*.md'],
+          { cwd: root, encoding: 'utf8' }
+        ).split('\0')
+      )
   const diagnostics: Diagnostic[] = []
   const cache = new Map<string, Promise<string>>()
   let canonicalRoot: string
@@ -246,8 +255,9 @@ export async function checkDocumentation(root: string, files?: string[]): Promis
       contents = await read(physicalPath)
     } catch (error) {
       if (error instanceof OutsideCheckoutError) report(1, error.message)
-      else if (isMissing(error)) report(1, `Cannot read Markdown file: ${file}`)
-      else report(1, filesystemFailure('read Markdown file', file, error).message)
+      else if (isMissing(error)) {
+        if (!deleted.has(file)) report(1, `Cannot read Markdown file: ${file}`)
+      } else report(1, filesystemFailure('read Markdown file', file, error).message)
       continue
     }
     markdown = parseMarkdown(contents)

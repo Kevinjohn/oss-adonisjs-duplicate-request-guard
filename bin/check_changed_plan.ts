@@ -54,7 +54,7 @@ const isLintable = (path: string) =>
 
 /** Files that cannot change the built package. */
 function isOutsidePackage(path: string): boolean {
-  return /^(tests|user-stories|\.github)\//.test(path) || /^[^/]+\.md$/.test(path)
+  return /^(docs|tests|user-stories|\.github)\//.test(path) || /^[^/]+\.md$/.test(path)
 }
 
 export interface PlanOptions {
