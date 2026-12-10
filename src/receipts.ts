@@ -861,4 +861,5 @@ class RequestDeduplicator {
   }
 }
 
+/** The public operations for reserving, replaying and maintaining request receipts. @namespace */
 export const requestDeduplicator = new RequestDeduplicator()

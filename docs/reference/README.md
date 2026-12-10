@@ -1,0 +1,77 @@
+# Receipt lifecycle
+
+The receipt is the durable identity record for one operation attempt. It is not a general audit log.
+The package supports SQLite through `better-sqlite3` only, with `pool.max: 1`.
+
+## Receipt identity
+
+A receipt is scoped by the host-selected operation name and actor ID. The client supplies a paired
+`commandId` and `requestKey`. Unique indexes on `(operation, command_id)` and
+`(operation, request_key)` ensure either identifier cannot be reused for a different request in that
+operation namespace. The canonical payload hash also includes `scopeId`; changing scope or payload
+while reusing an identity raises `E_DUPLICATE_REQUEST_CONFLICT`.
+
+Input fields and receipt schema are checked before `authorizeAccess`. After a transaction is bound,
+the guard obtains the SQLite writer lock and verifies the migrated schema, opens a savepoint, checks
+that the operation is live, and runs current access authorization. It then reserves a pending row.
+The fresh path parses optional opaque authorization, calls `authorizeExecute` when configured,
+runs `work`, validates and stores the JSON result, then releases the savepoint. A matching completed
+receipt is read and validated before the replay visibility policy runs.
+
+## Replay visibility
+
+Choose exactly one policy on every operation:
+
+- `replayVisibility: 'covered-by-access'` attests that `authorizeAccess` grants access to the whole
+  stored result.
+- `authorizeReplay(context, result, requestIdentity)` checks current, finer-grained permissions on
+  each replay. Return nothing to allow the stored result, return `{ action: 'redact', result }` to
+  return a replacement for this response, or throw the host's access exception to deny it.
+
+The replay callback receives a copy of the stored result and the matched paired request identity.
+A redaction must satisfy the operation's result type and plain-JSON byte limit; it does not replace
+what is stored. The optional `parseAuthorization` and `authorizeExecute` callbacks run only when a
+fresh reservation succeeds.
+
+## Schema and transactions
+
+The migration creates `request_receipts`, with full unique indexes on `(operation, command_id)` and
+`(operation, request_key)`. Each index uses BINARY collation for both key columns. Missing columns,
+indexes or incompatible indexes raise `E_RECEIPT_SCHEMA` before `authorizeAccess`.
+
+`execute` owns its transaction and rejects a transaction client. `executeIn` requires the caller's
+transaction, saves the operation within a savepoint and returns a provisional outcome. The caller
+must commit or roll back the transaction. Pruning and orphan recovery also own their transactions
+and reject a transaction client.
+
+Use the supplied transaction for callbacks and await each operation before querying that transaction
+again. Concurrent siblings and unawaited nested operations fail fast. Callback/database failures
+surface; savepoint cleanup is attempted and a cleanup failure may be attached as the original error's
+cause. A transaction that SQLite has already ended raises `E_TRANSACTION_LOST` at a live checkpoint.
+
+## Limits and JSON
+
+By default, each identity field, including the encoded operation/actor tuple, allows 1,024 UTF-8
+bytes. Canonical JSON payloads and results each allow 65,536 bytes. Pass `ReceiptLimits` as the fourth
+argument to `execute` or `executeIn` to choose positive safe integer overrides. Keep limits stable
+across retries.
+
+Malformed client identity or non-JSON payload values raise `E_INVALID_COMMAND_VALUE` (400). Invalid
+host identity values raise `InvalidArgumentsException` (500). A fresh result that exceeds its limit
+rolls back both work and receipt. An oversized stored result fails before replay authorization and
+leaves the receipt available for a retry with a sufficient result limit.
+
+## Retention and recovery
+
+Schedule `requestDeduplicator.pruneReceipts(connection, { olderThan })` after clients can no longer
+retry. It deletes completed receipts in batches of at most 1,000, each in its own transaction, with a
+pause between batches. If a batch fails, prior batches remain deleted; run pruning again.
+
+A pending receipt that survives its transaction is anomalous. Pause traffic and jobs for its
+operation, investigate committed writes and external effects, and reconcile them first. Keep the
+receipt if rerunning could duplicate an effect. Once a fresh attempt is safe, pass the row UUID from
+`request_receipts.id` to `recoverPendingReceipt(connection, id)`. It returns `true` when it removes a
+pending row and `false` when the row is absent or completed.
+
+See the [operation callback contract](operation-contract.md), [getting started guide](../guide/getting-started.md), [transaction guide](../guide/transactions.md),
+[errors](errors.md) and [generated API](api/).

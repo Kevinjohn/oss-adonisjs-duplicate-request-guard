@@ -1,0 +1,50 @@
+# Transactions and retries
+
+The guard stores the receipt in the same SQLite transaction as the application write. A completed
+receipt and its work therefore commit or roll back together when using `execute`. If the operation
+fails, its savepoint is rolled back and no new receipt remains, so the caller can retry.
+
+## Let the guard own the transaction
+
+Call `execute(connection, operation, input, limits?)` when no outer transaction must include the
+operation. It starts the transaction, takes SQLite's writer lock, checks the receipt schema, opens a
+savepoint, and runs callbacks sequentially. `execute` rejects transaction clients; it needs the
+connection owner.
+
+## Use a caller transaction
+
+Use `executeIn(trx, operation, input, limits?)` when the receipt and operation belong in an existing
+transaction. Await the operation before issuing another query on that transaction:
+
+```ts
+await db.transaction(async (trx) => {
+  const outcome = await requestDeduplicator.executeIn(trx, createNote, input)
+  await trx.from('audit_events').insert({ note_id: outcome.result.noteId })
+})
+```
+
+`executeIn` uses a savepoint, but its result is provisional. The host transaction still decides
+whether the receipt and surrounding writes commit. If the operation rejects, decide whether to
+continue with a still-usable transaction or roll it back. Stop querying after the transaction ends.
+
+## Keep callbacks retry-safe
+
+The host may retry its transaction, so `authorizeAccess`, `authorizeReplay`, `authorizeExecute` and
+`work` may run again. Keep them database-only, use the supplied `trx`, and avoid sending email or
+webhooks directly. Write an outbox record inside `trx` and deliver it from a separate process.
+
+The package snapshots payload JSON synchronously when execution starts. The hash and callbacks use
+that frozen copy, even if the caller later mutates its original object. Each operation opens a
+savepoint. Await nested `executeIn` calls inside their parent callback; concurrent sibling operations
+on the same transaction fail fast with `E_CONCURRENT_OPERATION` or
+`E_UNAWAITED_NESTED_OPERATION`.
+
+## Establish connection support at boot
+
+Call `requestDeduplicator.assertSupportedConnection(db.connection())` in a preload for each SQLite
+connection, and again after reopening one. The method verifies `better-sqlite3` and `pool.max: 1`.
+Lost-transaction detection covers connections after their first check. Without the preload check,
+the first deduplicated operation performs it, and an SQLite-ended transaction may not be detected
+until then.
+
+The API reference documents the full method contracts and managed transaction boundaries.
