@@ -2,23 +2,27 @@
 
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { parseConsumerArguments } from './helpers/consumer/arguments.ts'
 import { runConsumerApp } from './helpers/consumer/consumer_app.ts'
 import { interruptionExitCode, runCommand } from './helpers/consumer/harness.ts'
 import { withManagedPostgres } from './helpers/consumer/managed_postgres.ts'
 import {
-  databases,
   externalPostgres,
   makeManagedPostgresOptions,
-  profiles,
   repoRoot,
+  selectDatabases,
   tempRoot,
 } from './helpers/consumer/settings.ts'
 
 async function packCandidate() {
-  runCommand({ command: 'pnpm', args: ['build'], cwd: repoRoot })
+  await runCommand({ command: 'pnpm', args: ['build'], cwd: repoRoot })
   const destination = join(tempRoot, 'package')
   await mkdir(destination)
-  runCommand({ command: 'pnpm', args: ['pack', '--pack-destination', destination], cwd: repoRoot })
+  await runCommand({
+    command: 'pnpm',
+    args: ['pack', '--pack-destination', destination],
+    cwd: repoRoot,
+  })
   const entries = await readdir(destination)
   const archives = entries.filter((name) => name.endsWith('.tgz'))
   if (archives.length !== 1)
@@ -27,7 +31,14 @@ async function packCandidate() {
 }
 
 let phase = 'candidate package build'
+let profiles: ReturnType<typeof parseConsumerArguments>['profiles'] = []
+let databases: ReturnType<typeof parseConsumerArguments>['databases'] = []
 try {
+  const selected = parseConsumerArguments(process.argv.slice(2))
+  profiles = selected.profiles
+  databases = selected.databases
+  selectDatabases(databases)
+  await mkdir(tempRoot)
   const archive = await packCandidate()
   const runProfiles = async (environment?: NodeJS.ProcessEnv) => {
     for (const profile of profiles) {
@@ -52,8 +63,9 @@ try {
     }
     await withManagedPostgres(makeManagedPostgresOptions(), runProfiles)
   }
-} catch {
-  console.error(`Installed-consumer gate failed during ${phase}`)
+} catch (error) {
+  const reason = error instanceof Error ? `: ${error.message}` : ''
+  console.error(`Installed-consumer gate failed during ${phase}${reason}`)
   process.exitCode = 1
 } finally {
   try {

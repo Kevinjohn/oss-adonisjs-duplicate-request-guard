@@ -101,6 +101,7 @@ const app = new IgnitorFactory()
                   user: process.env.DB_USER,
                   password: process.env.DB_PASSWORD,
                   database: process.env.DB_DATABASE,
+                  options: '-c statement_timeout=30000 -c lock_timeout=5000',
                 },
                 searchPath: [schema],
               }
@@ -115,7 +116,7 @@ await app.init()
 try {
   await app.boot()
   assert.ok(app.isBooted)
-  const db = await app.container.make('lucid.db')
+  const { default: db } = await import('@adonisjs/lucid/services/db')
   const client = db.connection()
   if (postgres) {
     const version = await client.rawQuery('SHOW server_version_num')

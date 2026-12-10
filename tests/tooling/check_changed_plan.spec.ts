@@ -311,9 +311,22 @@ test('--static names each selected suite in a skip line instead of running it', 
   for (const [label, skip] of [
     ['test suite', '--static leaves out pnpm quick:test'],
     ['build', '--static leaves out pnpm build'],
+    ['built exports', '--static leaves out pnpm test:built-exports'],
     ['docs:build', '--static leaves out pnpm docs:build'],
   ])
     assert.deepInclude(plan, { label, skip })
+})
+
+test('package changes run built-export validation after the build', ({ assert }) => {
+  const plan = planChangedChecks(makeChangedPaths('src/receipts.ts'))
+  const labels = plan.filter((step) => 'command' in step).map((step) => step.label)
+  assert.isAbove(labels.indexOf('build'), -1)
+  assert.isAbove(labels.indexOf('built exports'), labels.indexOf('build'))
+  assert.deepEqual(listRunnableSteps(plan)['built exports'], ['pnpm', 'test:built-exports'])
+  assert.deepInclude(planChangedChecks(makeChangedPaths('src/receipts.ts'), { static: true }), {
+    label: 'built exports',
+    skip: '--static leaves out pnpm test:built-exports',
+  })
 })
 
 test('--static still runs the changed specs on their own', ({ assert }) => {

@@ -28,7 +28,8 @@ function runDocker(args: string[], timeoutMs: number): DockerResult {
     encoding: 'utf8',
     maxBuffer: 8 * 1024 * 1024,
     timeout: timeoutMs,
-    killSignal: 'SIGTERM',
+    // Docker is a bounded supervisor command; force the CLI to exit at its deadline.
+    killSignal: 'SIGKILL',
   })
   return {
     status: result.status,

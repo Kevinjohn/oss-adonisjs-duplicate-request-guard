@@ -32,6 +32,7 @@ test.group('Package exports', () => {
         const api = await import(builtPath.href)
         assert.isFunction(api.configure)
         assert.isFunction(api.requestDeduplicator.execute)
+        assert.isString(api.RECEIPTS_TABLE)
       }
     }
     const typeExports = await import(`${packageName}/types`)

@@ -7,12 +7,11 @@
  * file that was distributed with this source code.
  */
 
-import { randomBytes } from 'node:crypto'
-import { mkdtemp } from 'node:fs/promises'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { type Database, parseConsumerArguments } from './arguments.ts'
+import type { Database } from './arguments.ts'
 
 export const packageName = '@kevinjohn/adonisjs-request-deduplication'
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -36,11 +35,13 @@ if (Number(process.versions.node.split('.')[0]) !== 24) {
 }
 
 export type { Database, Profile } from './arguments.ts'
-export const { profiles, databases } = parseConsumerArguments(process.argv.slice(2))
 /** CI supplies a PostgreSQL service; otherwise this gate owns a managed PostgreSQL container. */
 export const externalPostgres = process.env.CONSUMER_PG_EXTERNAL === '1'
 
-export const tempRoot = await mkdtemp(join(tmpdir(), 'request-dedup-consumer-'))
+export const tempRoot = join(tmpdir(), `request-dedup-consumer-${randomUUID()}`)
+export let databases: Database[] = ['sqlite', 'pg']
+
+export const selectDatabases = (selected: Database[]) => (databases = selected)
 
 export function makeManagedPostgresOptions(environment: NodeJS.ProcessEnv = process.env) {
   return {

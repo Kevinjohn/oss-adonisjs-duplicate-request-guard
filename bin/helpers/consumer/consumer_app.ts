@@ -26,8 +26,47 @@ const floorPeers = {
 
 type PostgresClient = {
   connect(): Promise<void>
-  query(sql: string, values?: unknown[]): Promise<{ rowCount: number | null }>
+  query(sql: string, values?: unknown[]): Promise<{ rowCount: number | null; rows: unknown[] }>
   end(): Promise<void>
+}
+
+const postgresOwner = randomUUID()
+
+async function withPostgresAdmin<T>(
+  environment: NodeJS.ProcessEnv,
+  action: (client: PostgresClient) => Promise<T>
+) {
+  const client = new pg.Client({
+    host: environment.DB_HOST,
+    port: Number(environment.DB_PORT),
+    user: environment.DB_USER,
+    password: environment.DB_PASSWORD,
+    database: environment.DB_DATABASE,
+    connectionTimeoutMillis: 5_000,
+    query_timeout: 10_000,
+    statement_timeout: 10_000,
+    lock_timeout: 5_000,
+  })
+  await client.connect()
+  let result!: T
+  let failure: unknown
+  try {
+    result = await action(client)
+  } catch (error) {
+    failure = error
+  }
+  try {
+    await client.end()
+  } catch (error) {
+    failure = failure
+      ? new AggregateError(
+          [failure, error],
+          'PostgreSQL operation and connection cleanup both failed'
+        )
+      : error
+  }
+  if (failure) throw failure
+  return result
 }
 
 async function installPackedPackage(appRoot: string, archive: string, profile: Profile) {
@@ -46,7 +85,7 @@ async function installPackedPackage(appRoot: string, archive: string, profile: P
     manifest.devDependencies.typescript = '^6.0.3'
   }
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
-  runCommand({
+  await runCommand({
     command: 'pnpm',
     args: ['install', '--no-frozen-lockfile'],
     cwd: appRoot,
@@ -68,13 +107,12 @@ async function inspectInstalledPackage(appRoot: string, archive: string) {
     entry.startsWith('@kevinjohn+adonisjs-request-deduplication@')
   )
   assert.equal(copies.length, 1, `Expected one installed package copy; found ${copies.length}`)
-  const archiveFiles = runCommand({
+  const archiveListing = await runCommand({
     command: 'tar',
     args: ['-tzf', archive],
     cwd: appRoot,
   })
-    .split('\n')
-    .filter(Boolean)
+  const archiveFiles = archiveListing.split('\n').filter(Boolean)
   assert.ok(archiveFiles.includes('package/build/index.js'))
   assert.ok(archiveFiles.includes('package/build/index.d.ts'))
   assert.ok(archiveFiles.includes('package/build/stubs/main.js'))
@@ -87,29 +125,11 @@ async function inspectInstalledPackage(appRoot: string, archive: string) {
   return { installedPath, version: metadata.version }
 }
 
-async function verifyPublicApi(appRoot: string, environment: NodeJS.ProcessEnv, profile: Profile) {
-  const packageCheck = `import assert from 'node:assert/strict'
-const root = await import('${packageName}')
-await import('${packageName}/types')
-assert.equal(typeof root.configure, 'function')
-assert.equal(typeof root.requestDeduplicator.execute, 'function')
-assert.equal(typeof root.RECEIPTS_TABLE, 'string')
-try {
-  await import('${packageName}/src/receipts.js')
-  throw new Error('Unexported package internals must reject')
-} catch (error) {
-  assert.equal(error.code, 'ERR_PACKAGE_PATH_NOT_EXPORTED')
-}
-try {
-  import.meta.resolve('@adonisjs/assembler')
-  throw new Error('The consumer runtime unexpectedly resolved Assembler')
-} catch (error) {
-  assert.equal(error.code, 'ERR_MODULE_NOT_FOUND')
-}
-`
-  await writeFile(join(appRoot, 'verify_package.mjs'), packageCheck)
-  runCommand({ command: process.execPath, args: ['verify_package.mjs'], cwd: appRoot, environment })
-
+async function verifyPeerResolution(
+  appRoot: string,
+  environment: NodeJS.ProcessEnv,
+  profile: Profile
+) {
   const resolutionCheck = `import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { existsSync, realpathSync, readFileSync } from 'node:fs'
@@ -159,7 +179,7 @@ assert.throws(() => import.meta.resolve('@adonisjs/assembler', candidateContext)
 })
 `
   await writeFile(join(appRoot, 'verify_resolution.mjs'), resolutionCheck)
-  runCommand({
+  await runCommand({
     command: process.execPath,
     args: ['--experimental-import-meta-resolve', 'verify_resolution.mjs'],
     cwd: appRoot,
@@ -173,18 +193,19 @@ assert.throws(() => import.meta.resolve('@adonisjs/assembler', candidateContext)
   ] as const
   for (const [name, version] of compilers) {
     const compiler = `node_modules/${name}/bin/tsc`
-    const actual = runCommand({
+    const actualOutput = await runCommand({
       command: process.execPath,
       args: [compiler, '--version'],
       cwd: appRoot,
       environment,
-    }).trim()
+    })
+    const actual = actualOutput.trim()
     if (version === '6.x') {
       assert.match(actual, /^Version 6\.\d+\.\d+$/)
     } else {
       assert.equal(actual, `Version ${version}`)
     }
-    runCommand({
+    await runCommand({
       command: process.execPath,
       args: [compiler, '--noEmit'],
       cwd: appRoot,
@@ -208,27 +229,25 @@ async function runConsumerDatabase(
     managedPostgresPassword
   )
   if (schema) environment.DB_SCHEMA = schema
-  let postgresClient: PostgresClient | undefined
-  if (database === 'pg') {
-    postgresClient = new pg.Client({
-      host: environment.DB_HOST,
-      port: Number(environment.DB_PORT),
-      user: environment.DB_USER,
-      password: environment.DB_PASSWORD,
-      database: environment.DB_DATABASE,
-    })
-  }
-  let postgresConnected = false
-  let schemaCreated = false
+  let schemaMayExist = false
+  let failure: unknown
   try {
-    if (postgresClient && schema) {
-      await postgresClient.connect()
-      postgresConnected = true
-      await postgresClient.query(`CREATE SCHEMA "${schema}"`)
-      schemaCreated = true
+    if (database === 'pg' && schema) {
+      schemaMayExist = true
+      await withPostgresAdmin(environment, async (client) => {
+        await client.query('BEGIN')
+        try {
+          await client.query(`CREATE SCHEMA "${schema}"`)
+          await client.query(`COMMENT ON SCHEMA "${schema}" IS '${postgresOwner}'`)
+          await client.query('COMMIT')
+        } catch (error) {
+          await client.query('ROLLBACK').catch(() => undefined)
+          throw error
+        }
+      })
     }
     const output = stripVTControlCharacters(
-      runCommand({
+      await runCommand({
         command: process.execPath,
         args: ['--import=@poppinss/ts-exec', 'consumer.ts'],
         cwd: appRoot,
@@ -241,10 +260,12 @@ async function runConsumerDatabase(
         ? /Packed consumer PostgreSQL migration and runtime checks passed\./
         : /Packed consumer SQLite migration and runtime checks passed\./
     )
-    if (postgresClient) {
-      const result = await postgresClient.query(
-        'SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2',
-        [schema, 'request_receipts']
+    if (database === 'pg' && schema) {
+      const result = await withPostgresAdmin(environment, (client) =>
+        client.query(
+          'SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2',
+          [schema, 'request_receipts']
+        )
       )
       assert.equal(
         result.rowCount,
@@ -253,15 +274,30 @@ async function runConsumerDatabase(
       )
     }
     console.log(`Installed consumer passed (${profile}, ${database})`)
-  } finally {
+  } catch (error) {
+    failure = error
+  }
+  if (schemaMayExist && schema) {
     try {
-      if (postgresClient && schema && schemaCreated) {
-        await postgresClient.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
-      }
-    } finally {
-      if (postgresConnected) await postgresClient?.end()
+      await withPostgresAdmin(environment, async (client) => {
+        const owner = await client.query(
+          "SELECT obj_description(oid, 'pg_namespace') AS owner FROM pg_namespace WHERE nspname = $1",
+          [schema]
+        )
+        if (owner.rows[0] && (owner.rows[0] as { owner: string | null }).owner === postgresOwner) {
+          await client.query(`DROP SCHEMA "${schema}" CASCADE`)
+        }
+      })
+    } catch (error) {
+      failure = failure
+        ? new AggregateError(
+            [failure, error],
+            'Consumer run and PostgreSQL schema cleanup both failed'
+          )
+        : error
     }
   }
+  if (failure) throw failure
 }
 
 export async function runConsumerApp(
@@ -275,7 +311,7 @@ export async function runConsumerApp(
   await installPackedPackage(appRoot, archive, profile)
   const installed = await inspectInstalledPackage(appRoot, archive)
   const environment = readConsumerEnvironment(appRoot, 'sqlite', baseEnvironment)
-  await verifyPublicApi(appRoot, environment, profile)
+  await verifyPeerResolution(appRoot, environment, profile)
   for (const database of databases) {
     await runConsumerDatabase(appRoot, database, profile, baseEnvironment, managedPostgresPassword)
   }

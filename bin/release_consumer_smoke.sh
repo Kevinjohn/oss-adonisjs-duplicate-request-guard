@@ -20,6 +20,10 @@ const client = new pg.Client({
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_DATABASE,
+  connectionTimeoutMillis: 5_000,
+  query_timeout: 10_000,
+  statement_timeout: 10_000,
+  lock_timeout: 5_000,
 })
 try {
   await client.connect()
@@ -79,6 +83,10 @@ const client = new pg.Client({
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_DATABASE,
+  connectionTimeoutMillis: 5_000,
+  query_timeout: 10_000,
+  statement_timeout: 10_000,
+  lock_timeout: 5_000,
 })
 try {
   await client.connect()

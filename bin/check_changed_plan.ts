@@ -170,6 +170,13 @@ export function planChangedChecks(
       { countsTests: true, requiresTests: true, ownsPostgresContainer: true }
     ),
     buildSuiteStep(packageChanged, 'no package source changed', 'build', ['pnpm', 'build']),
+    buildSuiteStep(
+      packageChanged,
+      'no package source changed',
+      'built exports',
+      ['pnpm', 'test:built-exports'],
+      { countsTests: true, requiresTests: true }
+    ),
     buildSuiteStep(docsChanged, 'no documentation inputs changed', 'docs:build', [
       'pnpm',
       'docs:build',
