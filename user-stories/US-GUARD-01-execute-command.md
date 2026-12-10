@@ -3,7 +3,7 @@
 As an operation caller, I want to reuse the same operation identity on retries so that I can recover the result allowed by current permissions without applying the change twice.
 
 **Status:** Current
-**Access:** The host supplies a supported better-sqlite3 connection and receipt schema, authenticates the actor, establishes the scope, and authorises access. The operation name and actor define the receipt namespace. Replay requires a matching operation identity, scope and payload, plus current access and the operation’s replay policy.
+**Access:** The host supplies a supported better-sqlite3 or PostgreSQL connection and receipt schema, authenticates the actor, establishes the scope, and authorises access. The operation name and actor define the receipt namespace. Replay requires a matching operation identity, scope and payload, plus current access and the operation’s replay policy.
 **Entry:** Host action calls `requestDeduplicator.execute(client, operation, input)`; client supplies the operation identity as `commandId` and `requestKey`.
 **Documentation:** [README use and contracts](../README.md#usage)
 **Source:** [`execute` and reservation pipeline](../src/receipts.ts)
@@ -19,7 +19,7 @@ As an operation caller, I want to reuse the same operation identity on retries s
 | `authorization`                                           | Opaque optional input        | Parsed only for fresh reservations when `parseAuthorization` exists; omitted parser supplies `undefined`. A non-optional `Authorization` type requires a parser in the public `Operation` type.      |
 | `limits`                                                  | Optional fourth argument     | `ReceiptLimits` sets the [UTF-8 byte bounds](../README.md#receipt-limits). The defaults are 1,024 bytes per identity field and 65,536 bytes each for payload and result.                             |
 
-- The package validates the replay policy and identity and takes a frozen canonical JSON payload snapshot before acquiring SQLite's writer lock. `authorizeAccess` runs before reservation, after verifying the required receipt indexes, opening the savepoint and checking that the operation is still live.
+- The package validates the replay policy and identity and takes a frozen canonical JSON payload snapshot before acquiring receipt-table locks. `authorizeAccess` runs before reservation, after verifying the required receipt indexes, opening the savepoint and checking that the operation is still live.
 - The package uses the same canonical hash as earlier releases. Requests and saved results still have to fall within the configured byte limits.
 - `Operation` requires `name`, `authorizeAccess`, `work`, and one [replay policy](../README.md#replay-visibility). Omitting `authorizeExecute` allows fresh execution after access authorisation and parsing. Use only the provided `trx` for database changes.
 - A fresh reservation calls `parseAuthorization(raw)` when present, then `authorizeExecute(context, authorization)` when present, then `work(context, authorization)`. Context contains `actorId`, `scopeId`, the frozen `payload` snapshot and `trx`. The parser receives only `raw`. The package stores a plain JSON result within the depth and byte limits in the same transaction. On success, `execute` returns the original value with `replayed: false` after the managed transaction commits. `execute` opens one transaction and does not retry automatically.

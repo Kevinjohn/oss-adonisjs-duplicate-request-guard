@@ -1,6 +1,6 @@
 # US-GUARD-04 — Install receipt storage
 
-As an application operator, I want to configure the receipt table and a supported SQLite connection so that deduplicated operations can reserve and complete durable identities.
+As an application operator, I want to configure the receipt table and a supported SQLite or PostgreSQL connection so that deduplicated operations can reserve and complete durable identities.
 
 **Status:** Operator
 **Access:** Host operator with migration and connection configuration access.
@@ -17,14 +17,16 @@ As an application operator, I want to configure the receipt table and a supporte
 - A missing migrations directory counts as no existing migration and the migration is published. Any other read failure of the migrations directory (for example permissions, or a file in its place) stops configure with that error before anything is published; fix the directory and rerun.
 - Configure takes an exclusive publication claim at `.request-receipts-configure.lock` in the application root before checking for an existing migration. A simultaneous run fails with a rerun diagnostic; once publication finishes, a rerun preserves the migration. Configure attempts to release the claim even when publication fails; claim removal can fail and leave it behind. The operator may remove a stale empty lock directory only after confirming no configure is still running.
 - The migration creates `request_receipts` with state/result consistency checks and unique operation/command-ID and operation/request-key indexes. Each must cover the entire table, use exactly those two key columns and use BINARY collation on both. Execution verifies both before calling the operation. It can reuse verification for the same schema version on the same connection after a successful managed commit. Missing or incompatible indexes raise `E_RECEIPT_SCHEMA`. An outdated cross-actor unique index can also raise this error if reservation hits it.
-- Public operations require better-sqlite3 and pool maximum one (the default). A competing open Lucid connection is refused when another still-open connection to the same resolved database file was registered by an operation or `assertSupportedConnection`; write-pool destruction removes registered owners, and registration treats a cleared or replaced pool as available. A late destruction event for an old pool does not clear a newer claim. Unregistered external writers, hard-linked paths and `file:` URI filenames are not detected. Each in-memory or blank-filename connection is independent. A file not created yet is identified through its directory's real path; any other failure to resolve the database path (for example a link loop, or a file used as a directory) surfaces as that filesystem error and the path is not registered.
+- Public operations support better-sqlite3 and PostgreSQL. SQLite requires pool maximum one (the default). A competing open Lucid connection is refused when another still-open connection to the same resolved database file was registered by an operation or `assertSupportedConnection`; write-pool destruction removes registered owners, and registration treats a cleared or replaced pool as available. A late destruction event for an old pool does not clear a newer claim. Unregistered external writers, hard-linked paths and `file:` URI filenames are not detected. Each in-memory or blank-filename connection is independent. A file not created yet is identified through its directory's real path; any other failure to resolve the database path (for example a link loop, or a file used as a directory) surfaces as that filesystem error and the path is not registered.
 - The package provides APIs and a migration hook, without mounting HTTP routes or a scheduled cleanup job.
+
+- PostgreSQL uses regular connection pooling and checks the qualified permanent receipt table and its unique indexes for each transaction.
 
 ## User flow
 
 ```mermaid
 flowchart TD
-    A["Operator configures one SQLite writer connection"] --> B["Run configure"]
+    A["Operator configures a supported database connection"] --> B["Run configure"]
     B --> L["Claim publication"]
     L -->|Already claimed| Z["Wait for active configure, then rerun"]
     Z --> B

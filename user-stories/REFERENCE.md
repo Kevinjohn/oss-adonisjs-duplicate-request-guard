@@ -7,7 +7,7 @@ Package source baseline `87c749f` (0.9.0). Tests and examples support source rec
 - **operation caller**: host application code that has already authenticated an actor and scope, constructs an `Operation`, passes the client's `commandId` and `requestKey`, and maps package errors to a response. The package provides no UI or routes.
 - **Operation callbacks.** The transactional authorisation callbacks receive `{ actorId, scopeId, payload, trx }` with a frozen canonical JSON payload snapshot. `authorizeAccess` runs after input and schema validation, before reservation. Both entry points require exactly one [replay policy](../README.md#replay-visibility). A completed matching receipt with readable JSON within the result limit can return its original value under `replayVisibility: 'covered-by-access'`. With `authorizeReplay`, the callback also receives a separate parsed result and the frozen matched request identity. `parseAuthorization` runs synchronously on fresh reservations and receives only the client's opaque `authorization`. `authorizeExecute` and `work` run on fresh reservations and also receive the parsed authorisation. Transactional callbacks must use the supplied transaction for database work and be safe to rerun when the owner retries its callback.
 - **Transaction owner**: either `requestDeduplicator.execute`, which owns one transaction and does not retry, or the host/Account Kit using `executeIn` in its existing transaction.
-- **Operator**: configures the receipts migration and SQLite connection/pool chooses receipt retention, and [investigates and removes confirmed orphaned pending receipts](US-GUARD-07-recover-pending-receipt.md).
+- **Operator**: configures the receipts migration and database connection and pool, chooses receipt retention, and [investigates and removes confirmed orphaned pending receipts](US-GUARD-07-recover-pending-receipt.md).
 
 ## Shared source map
 
@@ -29,7 +29,7 @@ The optional `ReceiptLimits` on `execute` and `executeIn` sets byte bounds for i
 
 ## Availability
 
-`Current` describes callable source under the stated Lucid/better-sqlite3 and transaction conditions, not runtime verification. The package does not expose UI controls. A receipt namespace is the JSON tuple of operation name and actor. Either command ID or request key can find a receipt; both and the hash of scope and payload must match for replay. A fresh outcome returns the original work value with `replayed: false`. An allowed replay returns the stored value or a valid replacement with `replayed: true`. The replay branch keeps the original stored result.
+`Current` describes callable source under the stated Lucid, database and transaction conditions, not runtime verification. The package does not expose UI controls. A receipt namespace is the JSON tuple of operation name and actor. Either command ID or request key can find a receipt; both and the hash of scope and payload must match for replay. A fresh outcome returns the original work value with `replayed: false`. An allowed replay returns the stored value or a valid replacement with `replayed: true`. The replay branch keeps the original stored result.
 
 ## Availability definitions
 

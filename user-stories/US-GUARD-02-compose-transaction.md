@@ -3,7 +3,7 @@
 As a transaction owner, I want a deduplicated operation to share my transaction so that its receipt and writes commit or roll back with the surrounding account operation.
 
 **Status:** Current
-**Access:** The host owns an active transaction on a [supported SQLite connection](US-GUARD-04-operate-receipts.md). Account Kit’s `withCurrent` is one possible owner. Await calls on the shared transaction or use supported nesting. The operation must declare one replay policy and pass current access.
+**Access:** The host owns an active transaction on a [supported database connection](US-GUARD-04-operate-receipts.md). Account Kit’s `withCurrent` is one possible owner. Await calls on the shared transaction or use supported nesting. The operation must declare one replay policy and pass current access.
 **Entry:** Call `requestDeduplicator.executeIn(trx, operation, input)` inside the transaction callback.
 **Documentation:** [README transaction contracts](../README.md#contracts)
 **Source:** [`executeIn`](../src/receipts.ts)
@@ -12,7 +12,7 @@ As a transaction owner, I want a deduplicated operation to share my transaction 
 ## Acceptance criteria
 
 - Inputs: `trx` (required; must be a transaction client on a supported connection), `operation` (an `Operation`), and `input` (`ExecuteInput`: `actorId`, `scopeId`, `payload`, `requestIdentity` (`commandId` and `requestKey`), optional `authorization`). An optional fourth argument sets host [receipt limits](../README.md#receipt-limits). Returns `Promise<Outcome<Result>>`, that is `{ replayed, result }`.
-- `execute` rejects transaction clients; `executeIn` rejects non-transaction clients (`InvalidArgumentsException`). Calling `execute` with a base connection inside another transaction is not detected as such and can instead time out acquiring the only pooled connection.
+- `execute` rejects transaction clients; `executeIn` rejects non-transaction clients (`InvalidArgumentsException`). Calling `execute` with a base connection inside another transaction is not detected as such and can instead time out acquiring a pooled connection.
 - After claiming its frame, `executeIn` validates the [replay policy](../README.md#replay-visibility) and input before taking the writer lock and verifying the receipt indexes. Input snapshot, transaction binding, writer lock and schema checks, or opening the savepoint can fail before the access callback. Nested `executeIn` is supported from the innermost operation’s authorisation callbacks or work.
 - Current access runs inside the savepoint before reservation. After fresh work succeeds, the guard validates the result and completes the receipt. A matching completed receipt follows the [replay flow](US-GUARD-03-authorize-replay.md#code-flow) and keeps its stored result even after an allowed redaction.
 - Sibling calls, calls with lost async context and calls from a parent that has already returned fail immediately with `E_CONCURRENT_OPERATION`. A late nested call from a still-innermost closing or aborted frame, or a parent finishing with an open nested operation, fails with `E_UNAWAITED_NESTED_OPERATION`. Parent unwinding marks every open descendant aborted and waits for its children to settle before rollback. It observes each aborted promise, including a grandchild that settles before its own parent unwinds. Awaiting an aborted call still rejects. A dropped failure that settled without an ancestor abort remains unhandled. A child that never settles keeps the parent waiting.

@@ -1,0 +1,190 @@
+import { getActiveTest, test } from '@japa/runner'
+import { requestDeduplicator as guard } from '../index.ts'
+import { makeOperationInput, readOutcomeCode } from './helpers.ts'
+import { makePostgresDatabase } from './helpers/postgres_database.ts'
+
+type Statement = { text: string; values: unknown[] }
+type Result = { command: string; rows: object[]; rowCount?: number }
+type Respond = (statement: Statement) => Result | Result[]
+
+/** Replaces only the pg socket boundary. Lucid, Knex SQL compilation and pool events are real. */
+function stubPostgres(respond: Respond) {
+  const db = makePostgresDatabase()
+  getActiveTest()!.cleanup(() => db.manager.closeAll())
+  const client = db.connection()
+  const knex = client.getWriteClient().client
+  knex.acquireRawConnection = async () => ({
+    query(statement: Statement, callback: (error: unknown, result?: Result | Result[]) => void) {
+      void Promise.resolve().then(() => {
+        try {
+          callback(null, respond(statement))
+        } catch (error) {
+          callback(error)
+        }
+      })
+    },
+  })
+  knex.destroyRawConnection = async () => {}
+  return client
+}
+
+const result = (command: string, rows: object[] = [], rowCount = rows.length) => ({
+  command,
+  rows,
+  rowCount,
+})
+const operation = {
+  name: 'driver-contract',
+  replayVisibility: 'covered-by-access' as const,
+  authorizeAccess: () => {},
+  work: () => ({ saved: true }),
+}
+const input = makeOperationInput(1)
+
+function controlStatement({ text }: Statement) {
+  const [command] = text.trim().split(/[;\s]/)
+  if (['BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'LOCK'].includes(command)) {
+    return result(command)
+  }
+  throw new Error(`Unexpected SQL: ${text}`)
+}
+
+function schemaStatement({ text }: Statement, schema = 'receipts') {
+  if (text.includes('current_schemas(false)')) return result('SELECT', [{ schema_name: schema }])
+  if (text.includes('pg_catalog.pg_index')) {
+    return result('SELECT', [{ identity_column: 'command_id' }, { identity_column: 'request_key' }])
+  }
+  if (text.includes(' LIMIT 0')) return result('SELECT')
+}
+
+test.group('PostgreSQL driver contract without a server', () => {
+  test('uses the pg result shape and qualified tables through normal package entry points', async ({
+    assert,
+  }) => {
+    let receipt:
+      | {
+          command_id: unknown
+          request_key: unknown
+          payload_hash: unknown
+          state: string
+          result: unknown
+        }
+      | undefined
+    const client = stubPostgres((statement) => {
+      const { text, values } = statement
+      const schema = schemaStatement(statement, 'driver.?schema')
+      if (schema) return schema
+      if (text.startsWith('INSERT INTO')) {
+        assert.include(text, String.raw`U&"driver.\003fschema"."request_receipts"`)
+        if (receipt) return result('INSERT')
+        receipt = {
+          command_id: values[2],
+          request_key: values[4],
+          payload_hash: values[5],
+          state: 'pending',
+          result: null,
+        }
+        return result('INSERT', [{ id: values[0] }])
+      }
+      if (text.startsWith('update')) {
+        assert.include(text, 'U&"driver.')
+        assert.include(text, 'operation = $')
+        receipt!.state = 'completed'
+        receipt!.result = values[1]
+        return result('UPDATE', [], 1)
+      }
+      if (text.startsWith('select')) {
+        assert.include(text, "octet_length(pg_catalog.convert_to(result, 'UTF8'))")
+        return result('SELECT', [receipt!])
+      }
+      if (text.startsWith('delete')) {
+        assert.include(text, 'U&"driver.')
+        return result('DELETE', [], 1)
+      }
+      return controlStatement(statement)
+    })
+    assert.deepEqual(await guard.execute(client, operation, input), {
+      replayed: false,
+      result: { saved: true },
+    })
+    assert.deepEqual(await guard.execute(client, operation, input), {
+      replayed: true,
+      result: { saved: true },
+    })
+    assert.equal(await guard.pruneReceipts(client, { olderThan: new Date() }), 1)
+    assert.isTrue(await guard.recoverPendingReceipt(client, 'receipt-id'))
+  })
+
+  test('distinguishes schema errors from operational errors and missing savepoints', async ({
+    assert,
+  }) => {
+    for (const [failure, expected] of [
+      ['missing table', 'E_RECEIPT_SCHEMA'],
+      ['missing index', 'E_RECEIPT_SCHEMA'],
+      ['42P01', 'E_RECEIPT_SCHEMA'],
+      ['42703', 'E_RECEIPT_SCHEMA'],
+      ['42501', '42501'],
+      ['3B001', '3B001'],
+    ]) {
+      const client = stubPostgres((statement) => {
+        const { text } = statement
+        if (failure === 'missing table' && text.includes('current_schemas(false)'))
+          return result('SELECT')
+        if (failure === 'missing index' && text.includes('pg_catalog.pg_index'))
+          return result('SELECT')
+        const failureStatement = failure === '3B001' ? 'RELEASE SAVEPOINT' : 'LOCK TABLE'
+        if (!failure.startsWith('missing') && text.startsWith(failureStatement))
+          throw Object.assign(new Error(failure), { code: failure })
+        if (text.startsWith('INSERT INTO')) return result('INSERT', [{ id: 'receipt-id' }])
+        if (text.startsWith('update')) return result('UPDATE', [], 1)
+        return schemaStatement(statement) ?? controlStatement(statement)
+      })
+      const [outcome] = await Promise.allSettled([guard.execute(client, operation, input)])
+      assert.equal(readOutcomeCode(outcome), expected)
+    }
+  })
+
+  test('tracks each lease through driver error, rollback-to-savepoint and raw transaction ends', async ({
+    assert,
+  }) => {
+    const client = stubPostgres((statement) => {
+      if (statement.text === 'SELECT lost')
+        throw Object.assign(new Error('lost'), { code: '25P01' })
+      if (statement.text === 'SELECT aborted')
+        throw Object.assign(new Error('aborted'), { code: '25P02' })
+      if (statement.text === 'SELECT 1; COMMIT') return [result('SELECT'), result('COMMIT')]
+      if (statement.text.startsWith('INSERT INTO')) return result('INSERT', [{ id: 'receipt-id' }])
+      if (statement.text.startsWith('update')) return result('UPDATE', [], 1)
+      return schemaStatement(statement) ?? controlStatement(statement)
+    })
+
+    for (const [sql, expected, next] of [
+      ['SELECT aborted', '25P02', 'fulfilled'],
+      ['SELECT lost', '25P01', 'E_TRANSACTION_LOST'],
+      ['SELECT 1; COMMIT', 'E_TRANSACTION_LOST', 'E_TRANSACTION_LOST'],
+      ['ROLLBACK', 'E_TRANSACTION_LOST', 'E_TRANSACTION_LOST'],
+    ]) {
+      const trx = await client.transaction()
+      try {
+        const [outcome] = await Promise.allSettled([
+          guard.executeIn(
+            trx,
+            {
+              ...operation,
+              work: async () => {
+                await trx.rawQuery(sql)
+                return { saved: true }
+              },
+            },
+            input
+          ),
+        ])
+        assert.equal(readOutcomeCode(outcome), expected)
+        const [retry] = await Promise.allSettled([guard.executeIn(trx, operation, input)])
+        assert.equal(readOutcomeCode(retry), next)
+      } finally {
+        await trx.rollback()
+      }
+    }
+  })
+})

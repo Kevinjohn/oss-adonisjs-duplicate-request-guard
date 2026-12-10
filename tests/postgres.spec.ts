@@ -1,0 +1,362 @@
+import { test } from '@japa/runner'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import { requestDeduplicator, type Operation } from '../index.ts'
+import {
+  countRows,
+  loadMigration,
+  makeOperationInput,
+  makeSignal,
+  readOutcomeCode,
+} from './helpers.ts'
+import { createPostgresDatabase, postgresEnabled } from './helpers/postgres_database.ts'
+
+const guard = requestDeduplicator
+const basicOperation = {
+  name: 'postgres-note',
+  replayVisibility: 'covered-by-access',
+  authorizeAccess: () => {},
+  work: async ({ trx, payload }) => {
+    await trx.table('notes').insert({ scope_id: 's1', body: payload.body })
+    return { body: payload.body }
+  },
+} satisfies Operation<{ body: string }, undefined, { body: string }>
+
+const code = async (promise: Promise<unknown>) => {
+  const [outcome] = await Promise.allSettled([promise])
+  return readOutcomeCode(outcome)
+}
+
+if (postgresEnabled) {
+  test.group('PostgreSQL receipts', () => {
+    test('migration checks, pooled execution, replay, conflicts, prune and recovery', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      guard.assertSupportedConnection(client)
+      const input = makeOperationInput(1)
+      assert.deepEqual(await guard.execute(client, basicOperation, input), {
+        replayed: false,
+        result: { body: 'note 1' },
+      })
+      assert.propertyVal(await guard.execute(client, basicOperation, input), 'replayed', true)
+      assert.equal(
+        await code(guard.execute(client, basicOperation, { ...input, payload: { body: 'other' } })),
+        'E_DUPLICATE_REQUEST_CONFLICT'
+      )
+      assert.equal(
+        await code(
+          guard.execute(client, basicOperation, {
+            ...input,
+            requestIdentity: { ...input.requestIdentity, commandId: 'other' },
+          })
+        ),
+        'E_DUPLICATE_REQUEST_CONFLICT'
+      )
+      assert.equal(await countRows(client, 'notes'), 1)
+      const [receipt] = await client.from('request_receipts')
+      assert.equal(
+        await code(client.from('request_receipts').update({ state: 'unknown' })),
+        '23514'
+      )
+      assert.equal(await code(client.from('request_receipts').update({ result: null })), '23514')
+      assert.isFalse(await guard.recoverPendingReceipt(client, receipt.id))
+      await client.from('request_receipts').update({ state: 'pending', result: null })
+      assert.equal(
+        await code(guard.execute(client, basicOperation, input)),
+        'E_DUPLICATE_REQUEST_IN_PROGRESS'
+      )
+      assert.isTrue(await guard.recoverPendingReceipt(client, receipt.id))
+      assert.isFalse(await guard.recoverPendingReceipt(client, receipt.id))
+      assert.propertyVal(await guard.execute(client, basicOperation, input), 'replayed', false)
+      assert.equal(await guard.pruneReceipts(client, { olderThan: new Date('9999-01-01') }), 1)
+      const Migration = await loadMigration()
+      await new Migration(client, 'receipts', false).execDown()
+      assert.equal(await code(guard.execute(client, basicOperation, input)), 'E_RECEIPT_SCHEMA')
+    })
+
+    test('stores identities within the package byte limit past a VARCHAR column limit', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      const input = {
+        ...makeOperationInput(1),
+        actorId: 'al'.repeat(180),
+        scopeId: 'sc'.repeat(180),
+        requestIdentity: { commandId: 'id'.repeat(180), requestKey: 'key'.repeat(120) },
+      }
+      assert.propertyVal(await guard.execute(client, basicOperation, input), 'replayed', false)
+      assert.propertyVal(await guard.execute(client, basicOperation, input), 'replayed', true)
+    })
+
+    test('ignores a temporary shadow and validates a custom schema with quoted spelling', async ({
+      assert,
+    }) => {
+      const { client, schema } = await createPostgresDatabase()
+      await client.transaction(async (trx) => {
+        await trx.rawQuery('CREATE TEMP TABLE request_receipts (trap text) ON COMMIT DROP')
+        await trx.rawQuery(`ALTER SCHEMA ${schema} RENAME TO "receipts.\\?""quoted"`)
+        await trx.rawQuery('SET LOCAL search_path TO pg_temp, "receipts.\\?""quoted"')
+        const input = makeOperationInput(1)
+        assert.propertyVal(await guard.executeIn(trx, basicOperation, input), 'replayed', false)
+        assert.propertyVal(await guard.executeIn(trx, basicOperation, input), 'replayed', true)
+        assert.equal(await countRows(trx, 'request_receipts'), 0)
+        await trx.rawQuery(`ALTER SCHEMA "receipts.\\?""quoted" RENAME TO ${schema}`)
+      })
+      assert.equal(await countRows(client, 'request_receipts'), 1)
+    })
+
+    test('checks missing columns, partial indexes, rolled-back DDL, and reversed keys', async ({
+      assert,
+    }) => {
+      const { client, schema } = await createPostgresDatabase()
+      const input = makeOperationInput(1)
+      assert.propertyVal(await guard.execute(client, basicOperation, input), 'replayed', false)
+      const trx = await client.transaction()
+      try {
+        await trx.rawQuery('ALTER TABLE request_receipts RENAME TO displaced_receipts')
+        assert.equal(await code(guard.executeIn(trx, basicOperation, input)), 'E_RECEIPT_SCHEMA')
+        await trx.rawQuery('ALTER TABLE displaced_receipts RENAME TO request_receipts')
+        await trx.rawQuery('ALTER TABLE request_receipts RENAME COLUMN result TO previous_result')
+        assert.equal(await code(guard.executeIn(trx, basicOperation, input)), 'E_RECEIPT_SCHEMA')
+        // The metadata probe failed in a savepoint, leaving the host transaction usable.
+        await trx.rawQuery('ALTER TABLE request_receipts RENAME COLUMN previous_result TO result')
+        await trx.rawQuery(
+          'ALTER TABLE request_receipts DROP CONSTRAINT request_receipts_operation_command_id_unique'
+        )
+        await trx.rawQuery(
+          "CREATE UNIQUE INDEX partial_command ON request_receipts (operation, command_id) WHERE state = 'completed'"
+        )
+        assert.equal(await code(guard.executeIn(trx, basicOperation, input)), 'E_RECEIPT_SCHEMA')
+        await trx.rawQuery(
+          'CREATE UNIQUE INDEX reversed_command ON request_receipts (command_id, operation) INCLUDE (state)'
+        )
+        assert.propertyVal(await guard.executeIn(trx, basicOperation, input), 'replayed', true)
+      } finally {
+        await trx.rollback()
+      }
+      assert.propertyVal(await guard.execute(client, basicOperation, input), 'replayed', true)
+      await client.rawQuery(
+        'ALTER TABLE request_receipts DROP CONSTRAINT request_receipts_operation_request_key_unique'
+      )
+      await client.rawQuery(
+        'CREATE UNIQUE INDEX exact_request ON request_receipts (operation, request_key)'
+      )
+      // PostgreSQL invalidates a concurrent index when a duplicate defeats its unique build.
+      await client.rawQuery('DROP INDEX exact_request')
+      await client.rawQuery(`
+        INSERT INTO request_receipts SELECT 'duplicate-id', scope_id, 'duplicate-command',
+          operation, request_key, payload_hash, state, result, created_at, updated_at
+        FROM request_receipts
+      `)
+      assert.equal(
+        await code(
+          client.rawQuery(
+            'CREATE UNIQUE INDEX CONCURRENTLY invalid_request ON request_receipts (operation, request_key)'
+          )
+        ),
+        '23505'
+      )
+      const { rows } = await client.rawQuery(
+        'SELECT indisvalid FROM pg_catalog.pg_index WHERE indexrelid = ?::regclass',
+        [`${schema}.invalid_request`]
+      )
+      assert.deepEqual(rows, [{ indisvalid: false }])
+      assert.equal(await code(guard.execute(client, basicOperation, input)), 'E_RECEIPT_SCHEMA')
+    })
+
+    test('recovers from statement errors within an operation and preserves their SQLSTATE', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      const input = makeOperationInput(1)
+      await client.transaction(async (trx) => {
+        const failed = {
+          ...basicOperation,
+          work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+            await basicOperation.work(context)
+            await context.trx.rawQuery('SELECT 1 / 0')
+            return { body: 'unreachable' }
+          },
+        }
+        assert.equal(await code(guard.executeIn(trx, failed, input)), '22012')
+        assert.equal(await countRows(trx, 'notes'), 0)
+        const catches = {
+          ...failed,
+          work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+            assert.equal(await code(failed.work(context)), '22012')
+            return { body: 'aborted' }
+          },
+        }
+        assert.equal(await code(guard.executeIn(trx, catches, input)), '25P02')
+        assert.equal(await countRows(trx, 'notes'), 0)
+        assert.propertyVal(await guard.executeIn(trx, basicOperation, input), 'replayed', false)
+        const failedRelease = {
+          ...basicOperation,
+          replayVisibility: undefined,
+          authorizeReplay: async () => {
+            assert.equal(await code(trx.rawQuery('SELECT 1 / 0')), '22012')
+          },
+        }
+        // No receipt UPDATE occurs on replay. The failed transaction is observed at RELEASE.
+        assert.equal(await code(guard.executeIn(trx, failedRelease, input)), '25P02')
+        assert.equal(
+          await code(
+            guard.executeIn(trx, basicOperation, { ...input, payload: { body: 'other' } })
+          ),
+          'E_DUPLICATE_REQUEST_CONFLICT'
+        )
+        assert.propertyVal(await guard.executeIn(trx, basicOperation, input), 'replayed', true)
+      })
+      assert.equal(await countRows(client, 'notes'), 1)
+    })
+
+    test('handles nested operations and refuses replacement transactions after raw COMMIT or ROLLBACK', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      const input = makeOperationInput(1)
+      const nested = {
+        ...basicOperation,
+        work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+          await context.trx.transaction((child) =>
+            guard.executeIn(child, basicOperation, makeOperationInput(2))
+          )
+          return basicOperation.work(context)
+        },
+      }
+      assert.propertyVal(await guard.execute(client, nested, input), 'replayed', false)
+      assert.equal(await countRows(client, 'notes'), 2)
+      for (const [sequence, boundary] of [
+        [3, 'COMMIT'],
+        [4, 'ROLLBACK'],
+      ] as const) {
+        const trx = await client.transaction()
+        try {
+          const endsEarly = {
+            ...basicOperation,
+            work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+              await context.trx.rawQuery(boundary)
+              await context.trx.rawQuery('BEGIN')
+              return { body: 'ended' }
+            },
+          }
+          assert.equal(
+            await code(guard.executeIn(trx, endsEarly, makeOperationInput(sequence))),
+            'E_TRANSACTION_LOST'
+          )
+          assert.equal(
+            await code(guard.executeIn(trx, basicOperation, makeOperationInput(5))),
+            'E_TRANSACTION_LOST'
+          )
+          // The operation must not attempt cleanup in the replacement transaction.
+          await trx.rawQuery('SELECT 1')
+        } finally {
+          await trx.rollback()
+        }
+      }
+      assert.equal(await countRows(client, 'notes'), 2)
+    })
+
+    test('surfaces a missing operation savepoint as PostgreSQL 3B001', async ({ assert }) => {
+      const { client } = await createPostgresDatabase()
+      const trx = await client.transaction()
+      const rawQuery = trx.rawQuery.bind(trx)
+      let savepoint = ''
+      trx.rawQuery = ((sql: string, ...args: unknown[]) => {
+        if (sql.startsWith('SAVEPOINT drg_')) savepoint = sql.slice('SAVEPOINT '.length)
+        return Reflect.apply(rawQuery, trx, [sql, ...args])
+      }) as typeof trx.rawQuery
+      try {
+        const losesSavepoint = {
+          ...basicOperation,
+          work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+            await context.trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
+            return basicOperation.work(context)
+          },
+        }
+        const result = await Promise.allSettled([
+          guard.executeIn(trx, losesSavepoint, makeOperationInput(1)),
+        ])
+        assert.equal(readOutcomeCode(result[0]), '3B001')
+        assert.isUndefined((result[0] as PromiseRejectedResult).reason.cause)
+      } finally {
+        await trx.rollback()
+      }
+      assert.equal(await countRows(client, 'notes'), 0)
+    })
+
+    for (const race of ['replay', 'request key', 'command ID', 'rolled back winner'] as const) {
+      test(`serializes competing connections by ${race}`, async ({ assert }) => {
+        const { client } = await createPostgresDatabase()
+        const waitInWork = makeSignal()
+        const enteredWork = makeSignal()
+        const firstOwner = await client.transaction()
+        const secondOwner = await client.transaction()
+        const backendId = async (trx: TransactionClientContract) => {
+          const { rows } = await trx.rawQuery('SELECT pg_backend_pid() AS pid')
+          return rows[0].pid as number
+        }
+        const firstPid = await backendId(firstOwner)
+        const secondPid = await backendId(secondOwner)
+        assert.notEqual(firstPid, secondPid)
+        const input = makeOperationInput(1)
+        const competing = {
+          ...input,
+          requestIdentity: {
+            commandId: race === 'request key' ? 'other-command' : input.requestIdentity.commandId,
+            requestKey: race === 'command ID' ? 'other-request' : input.requestIdentity.requestKey,
+          },
+        }
+        const first = guard.executeIn(
+          firstOwner,
+          {
+            ...basicOperation,
+            work: async (context) => {
+              enteredWork.fire()
+              await waitInWork.fired
+              return basicOperation.work(context)
+            },
+          },
+          input
+        )
+        let second: Promise<PromiseSettledResult<{ replayed: boolean }>[]> | undefined
+        try {
+          await Promise.race([enteredWork.fired, first])
+          second = Promise.allSettled([guard.executeIn(secondOwner, basicOperation, competing)])
+          const expires = Date.now() + 3000
+          let blocked = false
+          while (!blocked && Date.now() < expires) {
+            const { rows } = await client.rawQuery(
+              'SELECT ? = ANY(pg_blocking_pids(?)) AS blocked',
+              [firstPid, secondPid]
+            )
+            blocked = rows[0].blocked
+          }
+          assert.isTrue(blocked)
+          waitInWork.fire()
+          assert.propertyVal(await first, 'replayed', false)
+          if (race === 'rolled back winner') await firstOwner.rollback()
+          else await firstOwner.commit()
+          const [outcome] = await second
+          if (race === 'request key' || race === 'command ID') {
+            assert.equal(readOutcomeCode(outcome), 'E_DUPLICATE_REQUEST_CONFLICT')
+          } else {
+            assert.deepEqual(outcome, {
+              status: 'fulfilled',
+              value: { replayed: race === 'replay', result: { body: 'note 1' } },
+            })
+          }
+          await secondOwner.commit()
+          assert.equal(await countRows(client, 'notes'), 1)
+          assert.equal(await countRows(client, 'request_receipts'), 1)
+        } finally {
+          waitInWork.fire()
+          await Promise.allSettled([first])
+          if (!firstOwner.isCompleted) await firstOwner.rollback()
+          await second
+          if (!secondOwner.isCompleted) await secondOwner.rollback()
+        }
+      })
+    }
+  })
+}

@@ -2,7 +2,13 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { test } from '@japa/runner'
 import { RECEIPTS_TABLE, errors, requestDeduplicator, type Operation } from '../index.ts'
 import { completeReceipt } from '../src/receipts.ts'
-import { countRows, createDatabase, listReceipts, makeOperationInput } from './helpers.ts'
+import {
+  countRows,
+  createDatabase,
+  listReceipts,
+  loadMigration,
+  makeOperationInput,
+} from './helpers.ts'
 
 const COMMAND_INDEX = 'request_receipts_operation_command_id_unique'
 const KEY_INDEX = 'request_receipts_operation_request_key_unique'
@@ -48,6 +54,10 @@ test.group('receipt state invariants', () => {
     const [receipt] = await listReceipts(client)
     assert.equal(receipt.state, 'completed')
     assert.equal(receipt.result, '"éé"')
+
+    const Migration = await loadMigration()
+    await new Migration(client, 'receipts', false).execDown()
+    assert.isFalse(await client.schema.hasTable(RECEIPTS_TABLE))
   })
 
   test('an invalid state in a legacy table is reported as corruption before replay', async ({

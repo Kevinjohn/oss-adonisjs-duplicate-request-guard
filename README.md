@@ -8,13 +8,13 @@
 > Pre-release (`0.10.1`). Package name: `@kevinjohn/adonisjs-request-deduplication`. Installed from
 > GitHub releases; not published to npm.
 
-Transactional request deduplication (idempotency) for AdonisJS 7 and Lucid 22 on SQLite: run a
+Transactional request deduplication (idempotency) for AdonisJS 7 and Lucid 22 on SQLite and PostgreSQL: run a
 mutating request once, and replay the result under the operation's visibility policy when a
 double-click or network retry sends the same request again.
 
 Most idempotency middleware stores keys in Redis or a separate table outside the database
 transaction — which leaves a gap where the write commits but the receipt does not (or vice versa).
-This package reserves and completes each receipt inside the same SQLite transaction as your
+This package reserves and completes each receipt inside the same database transaction as your
 application writes, so failed work leaves no receipt behind and retries run cleanly.
 
 ## Why use it
@@ -35,8 +35,10 @@ application writes, so failed work leaves no receipt behind and retries run clea
 
 ## Install
 
-Requires Node.js 24+, AdonisJS 7, Lucid 22 and a `better-sqlite3` connection configured with
-`pool.max: 1`. Ace configure requires `@adonisjs/assembler ^8.0.0` as a host dev dependency
+Requires Node.js 24+, AdonisJS 7 and Lucid 22. Use `better-sqlite3` with `pool.max: 1`, or
+`pg` with PostgreSQL 16 and standard pooling. PostgreSQL support is unreleased. The commands
+below install the latest SQLite release. Ace configure requires `@adonisjs/assembler ^8.0.0`
+as a host dev dependency
 ([0.10.1 release notes](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/tag/v0.10.1)):
 
 ```sh
@@ -66,7 +68,7 @@ actor, scope and operation name, so a value there that is not text within the li
 65,536 UTF-8 bytes. The host can pass `ReceiptLimits` as the fourth argument to `execute` or
 `executeIn`. Each override must be a positive safe integer. Use consistent limits across retries.
 
-Identity and payload limits apply before the guard takes SQLite's writer lock. An oversized fresh
+Identity and payload limits apply before the guard accesses the receipt table. An oversized fresh
 result rolls back both the receipt and work. An oversized stored result fails replay before
 `authorizeReplay` and leaves the receipt available for a retry with a sufficient result limit.
 Redacted results must fit the same result limit.
@@ -135,8 +137,13 @@ schema needs no new migration.
 
 ## Contracts
 
-- **`better-sqlite3` only, `pool.max: 1`.** Other dialects or multi-connection SQLite pools throw
+- **SQLite connections.** Use `better-sqlite3` with `pool.max: 1` and one registered Lucid
+  writer per database file. Other SQLite drivers and larger SQLite pools throw
   `RuntimeException` before querying.
+- **PostgreSQL connections.** Use `pg` with `READ COMMITTED` (the PostgreSQL default). Unique
+  receipt indexes arbitrate concurrent requests across pooled connections. The guard checks the
+  qualified receipt table in the first non-temporary schema on the search path that contains it.
+  PostgreSQL text and index size limits also apply when raising identity limits.
 - **Frozen payload.** The guard takes a canonical JSON snapshot at dispatch. The hash and all
   callbacks use that snapshot, including its nested objects and arrays.
 - **Database-only callbacks.** Authorisation callbacks and `work` may run again if the host
@@ -144,7 +151,7 @@ schema needs no new migration.
   write an outbox row in `trx` and let a separate process deliver it.
 - **Sequence work on the transaction.** Pass the active `trx` to `executeIn(trx, ...)` and await
   it before issuing any other query on that transaction. Input snapshot, transaction binding,
-  writer lock and schema checks, or opening the savepoint can fail before the access callback.
+  schema checks, or opening the savepoint can fail before the access callback.
   Host queries issued after the savepoint opens and before it is released participate in that
   savepoint. If the operation fails, the guard attempts savepoint cleanup, which can itself fail.
   Concurrent siblings on one transaction or its nested clients (`trx.transaction()`) fail fast with
@@ -163,7 +170,7 @@ schema needs no new migration.
   happens on a connection after its first check. Call
   `requestDeduplicator.assertSupportedConnection(db.connection())` in a preload for each
   connection, and again after reopening one. Otherwise the check runs at the first deduplicated
-  call, and a transaction SQLite ended before then is not seen.
+  call.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
   once clients will no longer retry. Pruning applies to completed receipts. It deletes in batches
   of up to 1,000 receipts, each in its own transaction, and pauses between batches so other
@@ -181,8 +188,7 @@ outbox deliveries. Keep the receipt if running the operation again could duplica
 Once you have confirmed it is safe to permit a fresh execution, use the stored
 `request_receipts.id` (the row UUID) with
 `requestDeduplicator.recoverPendingReceipt(db.connection(), confirmedOrphanId)`.
-The method owns its transaction, takes the SQLite writer lock and returns `true` if it deletes the
-pending row. It returns `false` if the row is absent or has since completed. The next matching
+The method owns its transaction and returns `true` if it deletes the pending row. It returns `false` if the row is absent or has since completed. The next matching
 request can run the operation again.
 
 ## Errors

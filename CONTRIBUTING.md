@@ -78,3 +78,12 @@ reports the site build as skipped.
 ## Code of conduct
 
 Everyone taking part in this project follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## PostgreSQL integration tests
+
+`pnpm test` runs the SQLite suite and PostgreSQL driver-contract tests without a database service.
+`pnpm test:pg` starts a disposable PostgreSQL 16 Docker container and also runs the real
+PostgreSQL cases. Set `DB_PORT` or `DB_CONTAINER` to change the loopback port (55433) or
+container name (`request-dedup-pg16`). For focused work, pass Japa arguments such as
+`pnpm test:pg --files=tests/postgres.spec.ts`. For a persistent fixture, run `pnpm pg:start`
+and `pnpm pg:stop` with the same container name.
