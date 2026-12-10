@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,8 +13,9 @@ const runnerPath = path.join(repoRoot, 'bin/pg.sh')
 type Fixture = {
   directory: string
   created: string
+  pullStarted: string
   createStarted: string
-  releaseCreate: string
+  dockerTerminated: string
   dockerLog: string
   testStarted: string
   testTerminated: string
@@ -23,7 +25,10 @@ type Fixture = {
 
 async function makeFixture(
   registerCleanup: (callback: () => Promise<void>) => void,
-  options: { waitForCreate?: boolean; failCreate?: boolean; testSignalsParent?: boolean } = {}
+  options: {
+    failure?: 'missing-id' | 'blocked-pull' | 'blocked-create'
+    testSignalsParent?: boolean
+  } = {}
 ): Promise<Fixture> {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'request-dedup-pg-script-'))
   const bin = path.join(directory, 'bin')
@@ -31,15 +36,15 @@ async function makeFixture(
   const fixture: Fixture = {
     directory,
     created: path.join(directory, 'created-container'),
+    pullStarted: path.join(directory, 'pull-started'),
     createStarted: path.join(directory, 'create-started'),
-    releaseCreate: path.join(directory, 'release-create'),
+    dockerTerminated: path.join(directory, 'docker-terminated'),
     dockerLog: path.join(directory, 'docker.log'),
     testStarted: path.join(directory, 'test-started'),
     testTerminated: path.join(directory, 'test-terminated'),
     env: {},
   }
   registerCleanup(async () => {
-    await writeFile(fixture.releaseCreate, '')
     const child = fixture.child
     if (child && child.exitCode === null && child.signalCode === null) {
       const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
@@ -59,21 +64,31 @@ async function makeFixture(
     '#!/usr/bin/env bash',
     'set -eu',
     'printf \'%s\\n\' "$*" >> "$MOCK_DOCKER_LOG"',
+    'if [[ "$1 $2" == "image inspect" ]]; then',
+    '  [[ "${MOCK_FAILURE:-}" != blocked-pull ]]',
+    '  exit',
+    'fi',
+    'if [[ "$1 $2" == "image pull" ]]; then',
+    '  touch "$MOCK_PULL_STARTED"',
+    '  trap \'touch "$MOCK_DOCKER_TERMINATED"; exit 0\' TERM',
+    '  while :; do sleep 0.02; done',
+    'fi',
     'if [[ "$1 $2" == "container create" ]]; then',
+    '  [[ " $* " == *" --pull=never "* ]] || exit 42',
     '  while (($#)); do',
     '    if [[ "$1" == --label && "$2" == "$MOCK_INVOCATION_LABEL="* ]]; then',
     '      printf \'%s\\n\' "${2##*=}" > "$MOCK_INVOCATION_VALUE"',
     '    fi',
     '    shift',
     '  done',
+    '  touch "$MOCK_CREATED"',
     '  touch "$MOCK_CREATE_STARTED"',
-    '  if [[ "${MOCK_WAIT_FOR_CREATE:-0}" == 1 ]]; then',
-    "    trap '' HUP INT TERM",
-    '    until [[ -e "$MOCK_RELEASE_CREATE" ]]; do sleep 0.02; done',
+    '  if [[ "${MOCK_FAILURE:-}" == blocked-create ]]; then',
+    '    trap \'touch "$MOCK_DOCKER_TERMINATED"; exit 0\' TERM',
+    '    while :; do sleep 0.02; done',
     '  fi',
-    '  printf \'%s\\n\' fixture-container > "$MOCK_CREATED"',
-    '  if [[ "${MOCK_FAIL_CREATE:-0}" == 1 ]]; then exit 23; fi',
-    "  printf '%s\\n' fixture-container",
+    '  if [[ "${MOCK_FAILURE:-}" == missing-id ]]; then exit 23; fi',
+    "  printf '%s\\n' 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     '  exit 0',
     'fi',
     'if [[ "$1 $2" == "container start" ]]; then exit 0; fi',
@@ -89,7 +104,7 @@ async function makeFixture(
     '  done',
     '  if [[ -f "$MOCK_CREATED" && -f "$MOCK_INVOCATION_VALUE" &&',
     '        "$expected" == "$(cat "$MOCK_INVOCATION_VALUE")" ]]; then',
-    '    cat "$MOCK_CREATED"',
+    '    printf "%s\\n" fixture-container',
     '  fi',
     '  exit 0',
     'fi',
@@ -116,16 +131,17 @@ async function makeFixture(
     PATH: `${bin}:${process.env.PATH}`,
     DB_CONTAINER: 'request-dedup-pg-script-fixture',
     DB_PORT: '55433',
+    TMPDIR: directory,
     MOCK_DOCKER_LOG: fixture.dockerLog,
     MOCK_CREATED: fixture.created,
+    MOCK_PULL_STARTED: fixture.pullStarted,
     MOCK_CREATE_STARTED: fixture.createStarted,
-    MOCK_RELEASE_CREATE: fixture.releaseCreate,
+    MOCK_DOCKER_TERMINATED: fixture.dockerTerminated,
     MOCK_INVOCATION_LABEL: 'org.kevinjohn.request-dedup.invocation',
     MOCK_INVOCATION_VALUE: path.join(directory, 'invocation-value'),
     MOCK_TEST_STARTED: fixture.testStarted,
     MOCK_TEST_TERMINATED: fixture.testTerminated,
-    MOCK_WAIT_FOR_CREATE: options.waitForCreate ? '1' : '0',
-    MOCK_FAIL_CREATE: options.failCreate ? '1' : '0',
+    MOCK_FAILURE: options.failure ?? '',
     MOCK_TEST_SIGNALS_PARENT: options.testSignalsParent ? '1' : '0',
   }
   return fixture
@@ -143,33 +159,69 @@ function launch(fixture: Fixture, mode: 'start' | 'test' = 'test'): ChildProcess
 }
 
 test('removes a container created before Docker returned its ID', async ({ cleanup, assert }) => {
-  const fixture = await makeFixture(cleanup, { failCreate: true })
+  const fixture = await makeFixture(cleanup, { failure: 'missing-id' })
   const child = launch(fixture)
   const result = await collectExit(child, await captureChildOutput(child))
   const dockerLog = await readFile(fixture.dockerLog, 'utf8')
   assert.equal(result.code, 23, result.text)
   assert.match(dockerLog, /container ls -aq .*label=org\.kevinjohn\.request-dedup\.invocation=/)
   assert.match(dockerLog, /container rm -fv fixture-container/)
-  await assert.rejects(() => readFile(fixture.created), /ENOENT/)
+  assert.isFalse(existsSync(fixture.created))
 })
 
-test('cleans up an interrupted Docker create by its invocation label', async ({
-  cleanup,
-  assert,
-}) => {
-  const fixture = await makeFixture(cleanup, { waitForCreate: true, failCreate: true })
+for (const phase of ['blocked-pull', 'blocked-create'] as const) {
+  test(`cancels a blocked Docker ${phase} and cleans its invocation`, async ({
+    cleanup,
+    assert,
+  }) => {
+    const fixture = await makeFixture(cleanup, { failure: phase })
+    const child = launch(fixture)
+    const output = await captureChildOutput(child)
+    const exited = collectExit(child, output)
+    await waitForFile(phase === 'blocked-pull' ? fixture.pullStarted : fixture.createStarted)
+    process.kill(-child.pid!, 'SIGTERM')
+
+    const result = await Promise.race([
+      exited,
+      new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 2500)),
+    ])
+    assert.notEqual(result, 'pending', 'signal cleanup must not wait for Docker')
+    if (result === 'pending') throw new Error('Timed out waiting for signal cleanup')
+    assert.equal(result.code, 143, result.text)
+    await waitForFile(fixture.dockerTerminated)
+    assert.isFalse(existsSync(fixture.created))
+    assert.isFalse(
+      readdirSync(fixture.directory).some((name) => name.startsWith('request-dedup-pg-create.'))
+    )
+
+    const dockerLog = await readFile(fixture.dockerLog, 'utf8')
+    if (phase === 'blocked-pull') {
+      assert.include(dockerLog, 'image pull postgres:16')
+      assert.notMatch(dockerLog, /^container create /m)
+    } else {
+      assert.match(dockerLog, /^container create --pull=never /m)
+      assert.match(dockerLog, /container ls -aq .*label=org\.kevinjohn\.request-dedup\.invocation=/)
+      assert.include(dockerLog, 'container rm -fv fixture-container')
+    }
+  }).timeout(10_000)
+}
+
+test('bounds local Docker create and removes a partial container', async ({ cleanup, assert }) => {
+  const fixture = await makeFixture(cleanup, { failure: 'blocked-create' })
   const child = launch(fixture)
-  const output = await captureChildOutput(child)
-  await waitForFile(fixture.createStarted)
-  process.kill(-child.pid!, 'SIGTERM')
-  await writeFile(fixture.releaseCreate, '')
-  const result = await collectExit(child, output)
+  const result = await collectExit(child, await captureChildOutput(child))
   const dockerLog = await readFile(fixture.dockerLog, 'utf8')
-  assert.equal(result.code, 143, result.text)
+  assert.equal(result.code, 1, result.text)
+  assert.include(result.text, 'within 30 seconds')
+  await waitForFile(fixture.dockerTerminated)
+  assert.match(dockerLog, /^container create --pull=never /m)
   assert.match(dockerLog, /container ls -aq .*label=org\.kevinjohn\.request-dedup\.invocation=/)
-  assert.match(dockerLog, /container rm -fv fixture-container/)
-  await assert.rejects(() => readFile(fixture.created), /ENOENT/)
-})
+  assert.include(dockerLog, 'container rm -fv fixture-container')
+  assert.isFalse(existsSync(fixture.created))
+  assert.isFalse(
+    readdirSync(fixture.directory).some((name) => name.startsWith('request-dedup-pg-create.'))
+  )
+}).timeout(40_000)
 
 test('keeps a successfully started manual PostgreSQL container', async ({ cleanup, assert }) => {
   const fixture = await makeFixture(cleanup)
@@ -177,9 +229,12 @@ test('keeps a successfully started manual PostgreSQL container', async ({ cleanu
   const result = await collectExit(child, await captureChildOutput(child))
   const dockerLog = await readFile(fixture.dockerLog, 'utf8')
   assert.equal(result.code, 0, result.text)
-  assert.match(dockerLog, /container create .*--label org\.kevinjohn\.request-dedup\.invocation=/)
+  assert.match(
+    dockerLog,
+    /container create --pull=never .*--label org\.kevinjohn\.request-dedup\.invocation=/
+  )
   assert.notInclude(dockerLog, 'container rm -fv')
-  assert.equal(await readFile(fixture.created, 'utf8'), 'fixture-container\n')
+  assert.isTrue(existsSync(fixture.created))
 })
 
 test('registers the test process before handling an immediate signal', async ({
@@ -192,6 +247,6 @@ test('registers the test process before handling an immediate signal', async ({
   const dockerLog = await readFile(fixture.dockerLog, 'utf8')
   assert.equal(result.code, 143, result.text)
   await waitForFile(fixture.testTerminated)
-  assert.match(dockerLog, /container rm -fv fixture-container/)
-  await assert.rejects(() => readFile(fixture.created), /ENOENT/)
+  assert.match(dockerLog, /container rm -fv [0-9a-f]{12,64}/)
+  assert.isFalse(existsSync(fixture.created))
 })

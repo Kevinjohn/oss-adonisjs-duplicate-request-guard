@@ -461,4 +461,61 @@ test.group('PostgreSQL driver contract without a server', () => {
       await trx.rollback()
     }
   })
+
+  test('uses the driver 25P02 for a known failed owner and fails closed if the probe returns', async ({
+    assert,
+  }) => {
+    for (const probeOutcome of ['throws', 'returns'] as const) {
+      const state: DriverState = { transactionId: 'original-owner', status: 'T' }
+      const nativeAborted = Object.assign(new Error('current transaction is aborted'), {
+        code: '25P02',
+      })
+      let accessCalls = 0
+      const client = stubPostgres(
+        (statement) => {
+          const { text } = statement
+          if (text === 'SELECT host_failure') {
+            state.status = 'E'
+            throw Object.assign(new Error('host statement failed'), { code: '22012' })
+          }
+          if (text === 'SELECT 1' && state.status === 'E') {
+            if (probeOutcome === 'throws') throw nativeAborted
+            return result('SELECT', [{ value: 1 }])
+          }
+          if (text.startsWith('INSERT INTO')) return result('INSERT', [{ id: 'receipt-id' }])
+          if (text.startsWith('update')) return result('UPDATE', [], 1)
+          if (text.startsWith('select')) return result('SELECT')
+          return schemaStatement(statement) ?? controlStatement(statement)
+        },
+        true,
+        state
+      )
+      const trx = await client.transaction()
+      try {
+        guard.assertSupportedConnection(trx)
+        const guarded = {
+          ...operation,
+          authorizeAccess: () => {
+            accessCalls++
+          },
+        }
+        await guard.executeIn(trx, guarded, makeOperationInput(7))
+        const accessCallsBeforeFailure = accessCalls
+        await trx.rawQuery('SELECT host_failure').catch(() => {})
+
+        const [outcome] = await Promise.allSettled([
+          guard.executeIn(trx, guarded, makeOperationInput(8)),
+        ])
+        if (probeOutcome === 'throws') {
+          assert.equal(outcome.status, 'rejected')
+          if (outcome.status === 'rejected') assert.equal(outcome.reason, nativeAborted)
+        } else {
+          assert.equal(readOutcomeCode(outcome), 'E_TRANSACTION_LOST')
+        }
+        assert.equal(accessCalls, accessCallsBeforeFailure)
+      } finally {
+        await trx.rollback()
+      }
+    }
+  })
 })

@@ -467,25 +467,22 @@ export class PostgresConnectionWatcher {
     return this.#bindings.get(connection)?.lease === 'open' && status !== 'I' && status !== 'E'
   }
 
-  failedTransactionError(connection: DriverConnection) {
-    const observation = this.#bindings.get(connection)
-    if (observation?.lease === 'lost' || observation?.confirmOwner) return undefined
-    if (
-      observation?.failed ||
-      (transactionStatus(connection) === 'E' && observation?.transactionId)
-    ) {
-      return Object.assign(new Error('current PostgreSQL transaction is aborted'), {
-        code: '25P02',
-      })
-    }
-    return undefined
-  }
-
   isFailedTransaction(connection: DriverConnection) {
     const observation = this.#bindings.get(connection)
     return (
       observation?.lease !== 'lost' &&
       Boolean(observation?.failed || transactionStatus(connection) === 'E')
+    )
+  }
+
+  isKnownFailedTransaction(connection: DriverConnection) {
+    const observation = this.#bindings.get(connection)
+    return (
+      observation?.lease !== 'lost' &&
+      !observation?.confirmOwner &&
+      Boolean(
+        observation?.transactionId && (observation.failed || transactionStatus(connection) === 'E')
+      )
     )
   }
 

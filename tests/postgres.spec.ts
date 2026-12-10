@@ -427,7 +427,14 @@ if (postgresEnabled) {
             return { body: 'aborted' }
           },
         }
-        assert.equal(await code(guard.executeIn(trx, catches, input)), '25P02')
+        const caughtFailure = await guard
+          .executeIn(trx, catches, input)
+          .catch((error: unknown) => error)
+        if (!(caughtFailure instanceof Error) || !('code' in caughtFailure)) {
+          throw new Error('Expected the driver to return its 25P02 error')
+        }
+        assert.equal(caughtFailure.code, '25P02')
+        assert.equal('severity' in caughtFailure && caughtFailure.severity, 'ERROR')
         assert.equal(await countRows(trx, 'notes'), 0)
         assert.propertyVal(await guard.executeIn(trx, basicOperation, input), 'replayed', false)
         const failedRelease = {
@@ -438,7 +445,14 @@ if (postgresEnabled) {
           },
         }
         // No receipt UPDATE occurs on replay. The failed transaction is observed at RELEASE.
-        assert.equal(await code(guard.executeIn(trx, failedRelease, input)), '25P02')
+        const releaseFailure = await guard
+          .executeIn(trx, failedRelease, input)
+          .catch((error: unknown) => error)
+        if (!(releaseFailure instanceof Error) || !('code' in releaseFailure)) {
+          throw new Error('Expected the driver to return its 25P02 error')
+        }
+        assert.equal(releaseFailure.code, '25P02')
+        assert.equal('severity' in releaseFailure && releaseFailure.severity, 'ERROR')
         assert.equal(
           await code(
             guard.executeIn(trx, basicOperation, { ...input, payload: { body: 'other' } })

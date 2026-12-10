@@ -168,18 +168,24 @@ test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed trans
   assert.isTrue(await harness.watcher.verifyTransaction(trx, harness.connection))
   assert.isTrue(harness.watcher.isOpen(harness.connection))
 
-  const aborted = makeWatcherHarness('E')
+  const aborted = makeWatcherHarness()
+  const abortedTrx = {
+    rawQuery: async () => ({ rows: [{ transaction_id: '42' }] }),
+  } as unknown as TransactionClientContract
   const failedScope = aborted.query('SAVEPOINT drg_failed')
   aborted.queries.emit('query', failedScope)
-  assert.isFalse(await aborted.watcher.verifyTransaction(trx, aborted.connection))
+  aborted.queries.emit('query-response', commandResponse(failedScope.sql), failedScope)
+  assert.isTrue(await aborted.watcher.verifyTransaction(abortedTrx, aborted.connection))
   assert.isFalse(aborted.watcher.isLost(aborted.connection))
+  aborted.setStatus('E')
   const failedStatement = aborted.query('SELECT failed')
   aborted.queries.emit(
     'query-error',
     Object.assign(new Error('aborted transaction'), { code: '25P02' }),
     failedStatement
   )
-  assert.equal(aborted.watcher.failedTransactionError(aborted.connection)?.code, '25P02')
+  assert.isTrue(aborted.watcher.isFailedTransaction(aborted.connection))
+  assert.isTrue(aborted.watcher.isKnownFailedTransaction(aborted.connection))
 
   const rolledBack = makeWatcherHarness()
   for (const name of ['drg_owner', 'drg_nested']) {
@@ -415,7 +421,8 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
     Object.assign(new Error('division by zero'), { code: '22012' }),
     partialBoundary
   )
-  assert.isUndefined(ambiguous.watcher.failedTransactionError(ambiguous.connection))
+  assert.isTrue(ambiguous.watcher.isFailedTransaction(ambiguous.connection))
+  assert.isFalse(ambiguous.watcher.isKnownFailedTransaction(ambiguous.connection))
   ambiguous.setStatus('T')
   const rollbackReplacement = ambiguous.query('ROLLBACK TO SAVEPOINT host_recovery')
   ambiguous.queries.emit('query', rollbackReplacement)

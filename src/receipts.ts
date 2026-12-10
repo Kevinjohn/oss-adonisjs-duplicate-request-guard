@@ -406,17 +406,27 @@ class RequestDeduplicator {
     if (trx.isCompleted) throw new E_TRANSACTION_LOST()
     this.#connections.trackBoundConnection(trx, connection)
     if (isPostgres(trx) && !(await this.#connections.verifyPostgresTransaction(trx, connection))) {
-      throw this.#connections.failedPostgresTransactionError(connection) ?? new E_TRANSACTION_LOST()
+      await this.#probeKnownFailedPostgresTransaction(trx, connection)
+      throw new E_TRANSACTION_LOST()
     }
     if (this.#connections.isLost(connection, isPostgres(trx))) throw new E_TRANSACTION_LOST()
     return connection
   }
 
+  /**
+   * Let PostgreSQL report its native 25P02 for a known failed original owner. If a driver or mock
+   * unexpectedly accepts the read, fail closed before any operation callback or write can run.
+   */
+  async #probeKnownFailedPostgresTransaction(
+    trx: TransactionClientContract,
+    connection: DriverConnection
+  ) {
+    if (!this.#connections.isKnownFailedPostgresTransaction(connection)) return
+    await trx.rawQuery('SELECT 1')
+    throw new E_TRANSACTION_LOST()
+  }
+
   #assertOpenTransaction(trx: TransactionClientContract, connection: DriverConnection) {
-    if (isPostgres(trx)) {
-      const failedTransaction = this.#connections.failedPostgresTransactionError(connection)
-      if (failedTransaction) throw failedTransaction
-    }
     if (trx.isCompleted || !this.#connections.isTransactionOpen(connection, isPostgres(trx))) {
       throw new E_TRANSACTION_LOST()
     }
@@ -434,8 +444,7 @@ class RequestDeduplicator {
       if (trx.isCompleted || this.#connections.isLost(connection, true)) {
         throw new E_TRANSACTION_LOST()
       }
-      const failedTransaction = this.#connections.failedPostgresTransactionError(connection)
-      if (failedTransaction) throw failedTransaction
+      await this.#probeKnownFailedPostgresTransaction(trx, connection)
       if (
         !this.#connections.isTransactionOpen(connection, true) &&
         !(await this.#connections.verifyPostgresTransaction(trx, connection))
