@@ -450,6 +450,69 @@ if (postgresEnabled) {
       assert.equal(await countRows(client, 'notes'), 1)
     })
 
+    test('skips stale operation cleanup after work replaces its host transaction', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      await client.transaction(async (trx) => {
+        guard.assertSupportedConnection(trx)
+        const replacesOwner = {
+          ...basicOperation,
+          work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+            try {
+              await context.trx.rawQuery(
+                'COMMIT; BEGIN; SAVEPOINT replacement_recovery; SELECT 1 / 0'
+              )
+            } catch {
+              // The replacement stays usable after its own savepoint is rolled back.
+            }
+            await context.trx.rawQuery('ROLLBACK TO SAVEPOINT replacement_recovery')
+            return { body: 'replacement recovered' }
+          },
+        }
+        assert.equal(
+          await code(guard.executeIn(trx, replacesOwner, makeOperationInput(40))),
+          'E_TRANSACTION_LOST'
+        )
+        const { rows } = (await trx.rawQuery('SELECT 1 AS still_open')) as {
+          rows: { still_open: number }[]
+        }
+        assert.equal(rows[0].still_open, 1)
+      })
+    })
+
+    test('rolls back after a SQL atomic function body without losing its host transaction', async ({
+      assert,
+    }) => {
+      const { client, schema } = await createPostgresDatabase()
+      await client.transaction(async (trx) => {
+        guard.assertSupportedConnection(trx)
+        const rejected = {
+          ...basicOperation,
+          work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+            await context.trx.rawQuery(
+              `CREATE FUNCTION ${schema}.atomic_body() RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT 1; END`
+            )
+            throw Object.assign(new Error('operation rejected'), { code: 'E_WORK_FAILURE' })
+          },
+        }
+        assert.equal(
+          await code(guard.executeIn(trx, rejected, makeOperationInput(41))),
+          'E_WORK_FAILURE'
+        )
+        const { rows } = (await trx.rawQuery(
+          'SELECT pg_catalog.to_regprocedure(?::text) AS function_oid',
+          [`${schema}.atomic_body()`]
+        )) as { rows: { function_oid: string | null }[] }
+        assert.isNull(rows[0].function_oid)
+        assert.propertyVal(
+          await guard.executeIn(trx, basicOperation, makeOperationInput(42)),
+          'replayed',
+          false
+        )
+      })
+    })
+
     test('handles nested operations and refuses replacement transactions after raw COMMIT or ROLLBACK', async ({
       assert,
     }) => {

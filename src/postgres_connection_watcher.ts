@@ -15,6 +15,49 @@ type TransactionCommand = {
   savepoint?: string
 }
 
+function responseCommandTags(response: unknown): string[] | undefined {
+  const results = Array.isArray(response) ? response : [response]
+  if (results.length === 0) return undefined
+  const tags: string[] = []
+  for (const result of results) {
+    if (typeof result !== 'object' || result === null || !('command' in result)) return undefined
+    const command = (result as { command?: unknown }).command
+    if (typeof command !== 'string') return undefined
+    tags.push(command.toUpperCase())
+  }
+  return tags
+}
+
+function commandTagMatches(kind: TransactionCommand['kind'], tag: string) {
+  if (kind === 'begin') return tag === 'BEGIN'
+  if (kind === 'savepoint') return tag === 'SAVEPOINT'
+  if (kind === 'release') return tag === 'RELEASE'
+  if (kind === 'rollback_to') return tag === 'ROLLBACK'
+  return (
+    tag === 'COMMIT' ||
+    tag === 'ROLLBACK' ||
+    tag === 'END' ||
+    tag === 'PREPARE TRANSACTION' ||
+    tag.startsWith('COMMIT ') ||
+    tag.startsWith('ROLLBACK ')
+  )
+}
+
+function isTransactionCommandTag(tag: string) {
+  return (
+    tag === 'BEGIN' ||
+    tag === 'COMMIT' ||
+    tag === 'ROLLBACK' ||
+    tag === 'END' ||
+    tag === 'SAVEPOINT' ||
+    tag === 'RELEASE' ||
+    tag === 'PREPARE TRANSACTION' ||
+    tag.startsWith('COMMIT ') ||
+    tag.startsWith('ROLLBACK ') ||
+    tag.startsWith('PREPARE TRANSACTION ')
+  )
+}
+
 /** Read transaction statements without treating comments or quoted SQL text as commands. */
 export function transactionCommands(sql: string): TransactionCommand[] {
   const commands: TransactionCommand[] = []
@@ -324,12 +367,25 @@ export class PostgresConnectionWatcher {
         observation.failed = true
       }
     })
-    client.on('query-response', (_response, query) => {
+    client.on('query-response', (response, query) => {
       if (!query.__knexTxId) return
       const commands = transactionCommands(query.sql)
       if (commands.length === 0) return
       const { observation, connection } = observationFor(query)
-      this.#applyCommands(observation, connection, commands)
+      const tags = responseCommandTags(response)
+      if (!tags) return
+      const executedCommands = commands.filter((command) =>
+        tags.some((tag) => commandTagMatches(command.kind, tag))
+      )
+      if (executedCommands.length > 0) {
+        this.#applyCommands(observation, connection, executedCommands)
+      } else if (observation.confirmOwner && tags.every((tag) => !isTransactionCommandTag(tag))) {
+        // A non-transaction command tag disproves lexical boundaries in constructs such as a
+        // SQL-standard CREATE FUNCTION body. Keep the original owner only when the backend still
+        // reports a transaction or this lease already has a server-issued XID.
+        observation.confirmOwner = false
+        observation.lease = this.#canConfirmOpen(observation, connection) ? 'open' : 'unknown'
+      }
     })
   }
 

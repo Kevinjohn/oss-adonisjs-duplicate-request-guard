@@ -98,6 +98,16 @@ function makeWatcherHarness(status: 'I' | 'T' | 'E' | null | (() => 'I' | 'T' | 
   }
 }
 
+function commandResponse(sql: string) {
+  const command = transactionCommands(sql).at(-1)
+  if (!command) return {}
+  const tag =
+    command.kind === 'rollback_to' || command.kind === 'end'
+      ? 'ROLLBACK'
+      : command.kind.toUpperCase()
+  return { command: tag }
+}
+
 test('PostgreSQL watcher validates transaction identity and keeps ended leases lost', async ({
   assert,
 }) => {
@@ -108,7 +118,7 @@ test('PostgreSQL watcher validates transaction identity and keeps ended leases l
   } as unknown as TransactionClientContract
   const savepoint = harness.query('SAVEPOINT drg_owner')
   harness.queries.emit('query', savepoint)
-  harness.queries.emit('query-response', {}, savepoint)
+  harness.queries.emit('query-response', commandResponse(savepoint.sql), savepoint)
   assert.isTrue(await harness.watcher.verifyTransaction(trx, harness.connection))
   assert.isTrue(await harness.watcher.verifyTransaction(trx, harness.connection))
   assert.isTrue(harness.watcher.isOpen(harness.connection))
@@ -121,7 +131,7 @@ test('PostgreSQL watcher validates transaction identity and keeps ended leases l
 
   const replacement = harness.query('BEGIN')
   harness.queries.emit('query', replacement)
-  harness.queries.emit('query-response', {}, replacement)
+  harness.queries.emit('query-response', commandResponse(replacement.sql), replacement)
   assert.isFalse(harness.watcher.isOpen(harness.connection))
   harness.pool.emit('release', harness.connection)
   harness.pool.emit('acquireSuccess', 2, harness.connection)
@@ -139,16 +149,20 @@ test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed trans
   for (const sql of ['SAVEPOINT drg_owner', 'SAVEPOINT "trx_1"']) {
     const query = harness.query(sql)
     harness.queries.emit('query', query)
-    harness.queries.emit('query-response', {}, query)
+    harness.queries.emit('query-response', commandResponse(query.sql), query)
   }
   const rollback = harness.query('ROLLBACK WORK TO SAVEPOINT "trx_1"')
   harness.queries.emit('query', rollback)
-  harness.queries.emit('query-response', {}, rollback)
+  harness.queries.emit('query-response', commandResponse(rollback.sql), rollback)
   assert.isTrue(harness.watcher.isOpen(harness.connection))
 
   const invalidatesCleanup = harness.query('RELEASE SAVEPOINT drg_owner')
   harness.queries.emit('query', invalidatesCleanup)
-  harness.queries.emit('query-response', {}, invalidatesCleanup)
+  harness.queries.emit(
+    'query-response',
+    commandResponse(invalidatesCleanup.sql),
+    invalidatesCleanup
+  )
   assert.isFalse(harness.watcher.isLost(harness.connection))
   assert.isFalse(harness.watcher.isOpen(harness.connection))
   assert.isTrue(await harness.watcher.verifyTransaction(trx, harness.connection))
@@ -171,11 +185,11 @@ test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed trans
   for (const name of ['drg_owner', 'drg_nested']) {
     const query = rolledBack.query(`SAVEPOINT ${name}`)
     rolledBack.queries.emit('query', query)
-    rolledBack.queries.emit('query-response', {}, query)
+    rolledBack.queries.emit('query-response', commandResponse(query.sql), query)
   }
   const toOwner = rolledBack.query('ROLLBACK TO SAVEPOINT drg_owner')
   rolledBack.queries.emit('query', toOwner)
-  rolledBack.queries.emit('query-response', {}, toOwner)
+  rolledBack.queries.emit('query-response', commandResponse(toOwner.sql), toOwner)
   assert.isFalse(rolledBack.watcher.isLost(rolledBack.connection))
   assert.isFalse(rolledBack.watcher.isOpen(rolledBack.connection))
   assert.isTrue(await rolledBack.watcher.verifyTransaction(trx, rolledBack.connection))
@@ -184,10 +198,10 @@ test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed trans
   const missingTarget = makeWatcherHarness()
   const owned = missingTarget.query('SAVEPOINT drg_owner')
   missingTarget.queries.emit('query', owned)
-  missingTarget.queries.emit('query-response', {}, owned)
+  missingTarget.queries.emit('query-response', commandResponse(owned.sql), owned)
   const missing = missingTarget.query('ROLLBACK TO no_such_savepoint')
   missingTarget.queries.emit('query', missing)
-  missingTarget.queries.emit('query-response', {}, missing)
+  missingTarget.queries.emit('query-response', commandResponse(missing.sql), missing)
   assert.isFalse(missingTarget.watcher.isLost(missingTarget.connection))
   assert.isFalse(missingTarget.watcher.isOpen(missingTarget.connection))
 
@@ -195,32 +209,32 @@ test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed trans
   for (const name of ['host_before', 'host_after']) {
     const query = nestedHost.query(`SAVEPOINT ${name}`)
     nestedHost.queries.emit('query', query)
-    nestedHost.queries.emit('query-response', {}, query)
+    nestedHost.queries.emit('query-response', commandResponse(query.sql), query)
   }
   const hostRollback = nestedHost.query('ROLLBACK TO host_before')
   nestedHost.queries.emit('query', hostRollback)
-  nestedHost.queries.emit('query-response', {}, hostRollback)
+  nestedHost.queries.emit('query-response', commandResponse(hostRollback.sql), hostRollback)
   assert.isTrue(nestedHost.watcher.isOpen(nestedHost.connection))
 
   const releaseHost = makeWatcherHarness()
   for (const name of ['host_before', 'host_after']) {
     const query = releaseHost.query(`SAVEPOINT ${name}`)
     releaseHost.queries.emit('query', query)
-    releaseHost.queries.emit('query-response', {}, query)
+    releaseHost.queries.emit('query-response', commandResponse(query.sql), query)
   }
   const releaseAncestor = releaseHost.query('RELEASE SAVEPOINT host_before')
   releaseHost.queries.emit('query', releaseAncestor)
-  releaseHost.queries.emit('query-response', {}, releaseAncestor)
+  releaseHost.queries.emit('query-response', commandResponse(releaseAncestor.sql), releaseAncestor)
   assert.isTrue(releaseHost.watcher.isOpen(releaseHost.connection))
 
   const emptyStack = makeWatcherHarness()
   const rollbackMissing = emptyStack.query('ROLLBACK TO absent')
   emptyStack.queries.emit('query', rollbackMissing)
-  emptyStack.queries.emit('query-response', {}, rollbackMissing)
+  emptyStack.queries.emit('query-response', commandResponse(rollbackMissing.sql), rollbackMissing)
   assert.isTrue(emptyStack.watcher.isOpen(emptyStack.connection))
   const releaseMissing = emptyStack.query('RELEASE absent')
   emptyStack.queries.emit('query', releaseMissing)
-  emptyStack.queries.emit('query-response', {}, releaseMissing)
+  emptyStack.queries.emit('query-response', commandResponse(releaseMissing.sql), releaseMissing)
   assert.isTrue(emptyStack.watcher.isOpen(emptyStack.connection))
   const directRollback = emptyStack.query('ROLLBACK TO absent', false)
   emptyStack.queries.emit('query', directRollback)
@@ -230,7 +244,7 @@ test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed trans
   const observe = (sql: string) => {
     const query = unverified.query(sql)
     unverified.queries.emit('query', query)
-    unverified.queries.emit('query-response', {}, query)
+    unverified.queries.emit('query-response', commandResponse(query.sql), query)
   }
   observe('SAVEPOINT host_before')
   observe('SAVEPOINT host_after')
@@ -253,7 +267,7 @@ test('PostgreSQL watcher observes pre-bind pool events and Knex direct savepoint
   const unknownConnection = harness.query('BEGIN')
   unknownConnection.__knexUid = 'not-acquired'
   harness.queries.emit('query', unknownConnection)
-  harness.queries.emit('query-response', {}, unknownConnection)
+  harness.queries.emit('query-response', commandResponse(unknownConnection.sql), unknownConnection)
   harness.pool.emit('release', { __knexUid: 'not-acquired' })
 
   const directSavepoint = harness.query('SAVEPOINT "trx_2"', false)
@@ -283,7 +297,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   } as unknown as TransactionClientContract
   const ownerSavepoint = recoverable.query('SAVEPOINT host_recovery')
   recoverable.queries.emit('query', ownerSavepoint)
-  recoverable.queries.emit('query-response', {}, ownerSavepoint)
+  recoverable.queries.emit('query-response', commandResponse(ownerSavepoint.sql), ownerSavepoint)
   assert.isTrue(await recoverable.watcher.verifyTransaction(ownerTrx, recoverable.connection))
   recoverable.setStatus('E')
   const failedQuery = recoverable.query('SELECT failed')
@@ -297,7 +311,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   recoverable.setStatus('T')
   const rollback = recoverable.query('ROLLBACK TO SAVEPOINT host_recovery')
   recoverable.queries.emit('query', rollback)
-  recoverable.queries.emit('query-response', {}, rollback)
+  recoverable.queries.emit('query-response', commandResponse(rollback.sql), rollback)
   assert.isTrue(await recoverable.watcher.verifyTransaction(ownerTrx, recoverable.connection))
   assert.isTrue(recoverable.watcher.isOpen(recoverable.connection))
 
@@ -307,7 +321,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   } as unknown as TransactionClientContract
   const establishOwner = ambiguous.query('SAVEPOINT host_before')
   ambiguous.queries.emit('query', establishOwner)
-  ambiguous.queries.emit('query-response', {}, establishOwner)
+  ambiguous.queries.emit('query-response', commandResponse(establishOwner.sql), establishOwner)
   assert.isTrue(await ambiguous.watcher.verifyTransaction(originalOwner, ambiguous.connection))
   ambiguous.setStatus('E')
   const partialBoundary = ambiguous.query('COMMIT; BEGIN; SAVEPOINT host_recovery; SELECT 1 / 0')
@@ -321,7 +335,11 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   ambiguous.setStatus('T')
   const rollbackReplacement = ambiguous.query('ROLLBACK TO SAVEPOINT host_recovery')
   ambiguous.queries.emit('query', rollbackReplacement)
-  ambiguous.queries.emit('query-response', {}, rollbackReplacement)
+  ambiguous.queries.emit(
+    'query-response',
+    commandResponse(rollbackReplacement.sql),
+    rollbackReplacement
+  )
   const replacementOwner = {
     rawQuery: async () => ({ rows: [{ transaction_id: '44' }] }),
   } as unknown as TransactionClientContract
@@ -340,7 +358,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   noOriginalXid.setStatus('T')
   const recover = noOriginalXid.query('ROLLBACK TO recovery')
   noOriginalXid.queries.emit('query', recover)
-  noOriginalXid.queries.emit('query-response', {}, recover)
+  noOriginalXid.queries.emit('query-response', commandResponse(recover.sql), recover)
   let probed = false
   const unowned = {
     rawQuery: async () => {
@@ -361,7 +379,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   const idle = makeWatcherHarness()
   const owned = idle.query('SAVEPOINT owner')
   idle.queries.emit('query', owned)
-  idle.queries.emit('query-response', {}, owned)
+  idle.queries.emit('query-response', commandResponse(owned.sql), owned)
   idle.setStatus('I')
   assert.isFalse(await idle.watcher.verifyTransaction(ownerTrx, idle.connection))
   assert.isTrue(idle.watcher.isLost(idle.connection))
@@ -400,7 +418,7 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   } as unknown as TransactionClientContract
   const savepoint = unreadableStatus.query('SAVEPOINT probe')
   unreadableStatus.queries.emit('query', savepoint)
-  unreadableStatus.queries.emit('query-response', {}, savepoint)
+  unreadableStatus.queries.emit('query-response', commandResponse(savepoint.sql), savepoint)
   assert.isTrue(
     await unreadableStatus.watcher.verifyTransaction(validTrx, unreadableStatus.connection)
   )

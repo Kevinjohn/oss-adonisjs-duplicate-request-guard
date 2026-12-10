@@ -450,6 +450,15 @@ class RequestDeduplicator {
    */
   async #rollBack(frame: Frame, savepoint: string, error: unknown) {
     try {
+      if (isPostgres(frame.trx)) {
+        const knownFailedScope = this.#connections.failedPostgresTransactionError(frame.connection!)
+        if (
+          !knownFailedScope &&
+          !(await this.#connections.verifyPostgresTransaction(frame.trx, frame.connection!))
+        ) {
+          return
+        }
+      }
       await frame.trx.rawQuery(`ROLLBACK TO SAVEPOINT ${savepoint}`)
       this.#frames.advance(frame, 'confirmRollback')
       await frame.trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
