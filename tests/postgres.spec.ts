@@ -94,11 +94,74 @@ if (postgresEnabled) {
         await client.table('request_receipts').insert(rows.slice(index, index + 500))
       }
       const results = await Promise.all([
-        guard.pruneReceipts(client, { olderThan: new Date('2001-01-01') }),
-        guard.pruneReceipts(client, { olderThan: new Date('2001-01-01') }),
+        guard.pruneReceipts(client, { olderThan: new Date('2001-01-01') }).then(async (deleted) => {
+          assert.equal(await countRows(client, 'request_receipts'), 0)
+          return deleted
+        }),
+        guard.pruneReceipts(client, { olderThan: new Date('2001-01-01') }).then(async (deleted) => {
+          assert.equal(await countRows(client, 'request_receipts'), 0)
+          return deleted
+        }),
       ])
       assert.equal(results[0] + results[1], rows.length)
       assert.equal(await countRows(client, 'request_receipts'), 0)
+    })
+
+    test('prunes the matching tuple when partition heaps reuse a ctid', async ({ assert }) => {
+      const { client } = await createPostgresDatabase()
+      await client.rawQuery('DROP TABLE request_receipts')
+      await client.rawQuery(`
+        CREATE TABLE request_receipts (
+          id text NOT NULL,
+          scope_id text COLLATE pg_catalog."C" NOT NULL,
+          command_id text COLLATE pg_catalog."C" NOT NULL,
+          operation text COLLATE pg_catalog."C" NOT NULL,
+          request_key text COLLATE pg_catalog."C" NOT NULL,
+          payload_hash text NOT NULL,
+          state text NOT NULL,
+          result text,
+          created_at text NOT NULL,
+          updated_at text NOT NULL
+        ) PARTITION BY LIST(operation)
+      `)
+      await client.rawQuery(`
+        CREATE TABLE request_receipts_eligible PARTITION OF request_receipts
+        FOR VALUES IN ('eligible')
+      `)
+      await client.rawQuery(`
+        CREATE TABLE request_receipts_retained PARTITION OF request_receipts
+        FOR VALUES IN ('retained')
+      `)
+      await client.rawQuery(
+        'CREATE UNIQUE INDEX request_receipts_operation_command_unique ON request_receipts (operation, command_id)'
+      )
+      await client.rawQuery(
+        'CREATE UNIQUE INDEX request_receipts_operation_request_unique ON request_receipts (operation, request_key)'
+      )
+      for (const [id, operation, updatedAt] of [
+        ['eligible-id', 'eligible', '2000-01-01T00:00:00.000Z'],
+        ['retained-id', 'retained', '2020-01-01T00:00:00.000Z'],
+      ]) {
+        await client.table('request_receipts').insert({
+          id,
+          scope_id: 'scope',
+          command_id: `${id}-command`,
+          operation,
+          request_key: `${id}-request`,
+          payload_hash: 'a'.repeat(64),
+          state: 'completed',
+          result: '{}',
+          created_at: updatedAt,
+          updated_at: updatedAt,
+        })
+      }
+      const { rows } = (await client.rawQuery(`
+        SELECT (SELECT ctid FROM request_receipts WHERE id = 'eligible-id') =
+               (SELECT ctid FROM request_receipts WHERE id = 'retained-id') AS same_ctid
+      `)) as { rows: { same_ctid: boolean }[] }
+      assert.isTrue(rows[0].same_ctid)
+      assert.equal(await guard.pruneReceipts(client, { olderThan: new Date('2001-01-01') }), 1)
+      assert.deepEqual(await client.from('request_receipts').select('id'), [{ id: 'retained-id' }])
     })
 
     test('stores identities within the package byte limit past a VARCHAR column limit', async ({
@@ -113,6 +176,59 @@ if (postgresEnabled) {
       }
       assert.propertyVal(await guard.execute(client, basicOperation, input), 'replayed', false)
       assert.propertyVal(await guard.execute(client, basicOperation, input), 'replayed', true)
+    })
+
+    test('supports identity limits above PostgreSQL integer range and maintenance on bounded legacy columns', async ({
+      assert,
+    }) => {
+      const { client: wideIdentityClient } = await createPostgresDatabase()
+      assert.propertyVal(
+        await guard.execute(wideIdentityClient, basicOperation, makeOperationInput(25), {
+          maxIdentityBytes: 2_147_483_648,
+        }),
+        'replayed',
+        false
+      )
+
+      const { client } = await createPostgresDatabase()
+      for (const column of ['scope_id', 'command_id', 'operation', 'request_key']) {
+        await client.rawQuery(
+          `ALTER TABLE request_receipts ALTER COLUMN ${column} TYPE varchar(255) COLLATE pg_catalog."C"`
+        )
+      }
+      assert.propertyVal(
+        await guard.execute(client, basicOperation, makeOperationInput(25), {
+          maxIdentityBytes: 255,
+        }),
+        'replayed',
+        false
+      )
+      await client.table('request_receipts').insert({
+        id: 'completed-maintenance',
+        scope_id: 'scope',
+        command_id: 'pending-command',
+        operation: 'pending-operation',
+        request_key: 'pending-request',
+        payload_hash: 'a'.repeat(64),
+        state: 'completed',
+        result: '{}',
+        created_at: '2000-01-01T00:00:00.000Z',
+        updated_at: '2000-01-01T00:00:00.000Z',
+      })
+      assert.equal(await guard.pruneReceipts(client, { olderThan: new Date('2001-01-01') }), 1)
+      await client.table('request_receipts').insert({
+        id: 'pending-maintenance',
+        scope_id: 'scope',
+        command_id: 'pending-command',
+        operation: 'pending-operation',
+        request_key: 'pending-request',
+        payload_hash: 'a'.repeat(64),
+        state: 'pending',
+        result: null,
+        created_at: '2000-01-01T00:00:00.000Z',
+        updated_at: '2000-01-01T00:00:00.000Z',
+      })
+      assert.isTrue(await guard.recoverPendingReceipt(client, 'pending-maintenance'))
     })
 
     test('ignores a temporary shadow and validates a custom schema with quoted spelling', async ({
@@ -397,9 +513,27 @@ if (postgresEnabled) {
         await trx.rawQuery('SAVEPOINT host_recovery')
         const first = await guard.executeIn(trx, guarded, makeOperationInput(10))
         assert.isFalse(first.replayed)
+        try {
+          await trx.rawQuery('SELECT 1 / 0')
+        } catch {
+          // A failed transaction remains recoverable through the host's earlier savepoint.
+        }
+        assert.equal(
+          await code(guard.executeIn(trx, guarded, makeOperationInput(10))),
+          'E_TRANSACTION_LOST'
+        )
+        await trx.rawQuery('ROLLBACK TO SAVEPOINT host_recovery')
+        const afterRecovery = await guard.executeIn(trx, guarded, makeOperationInput(10))
+        assert.isFalse(afterRecovery.replayed)
         await trx.rawQuery('SELECT 1; ROLLBACK WORK TO SAVEPOINT host_recovery;')
         const retry = await guard.executeIn(trx, guarded, makeOperationInput(10))
         assert.isFalse(retry.replayed)
+        await trx.rawQuery('SAVEPOINT café')
+        const afterUnicodeSavepoint = await guard.executeIn(trx, guarded, makeOperationInput(14))
+        assert.isFalse(afterUnicodeSavepoint.replayed)
+        await trx.rawQuery('SELECT 1; ROLLBACK WORK TO SAVEPOINT café;')
+        const afterUnicodeRollback = await guard.executeIn(trx, guarded, makeOperationInput(14))
+        assert.isFalse(afterUnicodeRollback.replayed)
       })
 
       for (const [sequence, boundary] of [
@@ -421,7 +555,7 @@ if (postgresEnabled) {
           await trx.rollback()
         })
       }
-      assert.equal(accessCalls, 2)
+      assert.equal(accessCalls, 5)
     })
 
     test('surfaces a missing operation savepoint as PostgreSQL 3B001', async ({ assert }) => {

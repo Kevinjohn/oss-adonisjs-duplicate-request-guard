@@ -80,7 +80,7 @@ cleanup() {
         if ! kill -0 -- "-$child" 2>/dev/null; then break; fi
         sleep 0.1
       done
-      if kill -0 -- "-$child" 2>/dev/null; then
+      if (( attempt == 50 )); then
         kill -KILL -- "-$child" 2>/dev/null || true
       fi
     fi

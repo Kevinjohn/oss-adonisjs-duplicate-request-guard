@@ -1,4 +1,5 @@
 import { getActiveTest, test } from '@japa/runner'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { requestDeduplicator as guard } from '../index.ts'
 import { makeOperationInput, readOutcomeCode } from './helpers.ts'
 import { makePostgresDatabase } from './helpers/postgres_database.ts'
@@ -8,15 +9,13 @@ type Result = { command: string; rows: object[]; rowCount?: number }
 type Respond = (statement: Statement) => Result | Result[]
 
 /** Replaces only the pg socket boundary. Lucid, Knex SQL compilation and pool events are real. */
-function stubPostgres(respond: Respond) {
+function stubPostgres(respond: Respond, exposeTransactionStatus = true) {
   const db = makePostgresDatabase()
   getActiveTest()!.cleanup(() => db.manager.closeAll())
   const client = db.connection()
   const knex = client.getWriteClient().client
   knex.acquireRawConnection = async () => ({
-    getTransactionStatus() {
-      return 'T'
-    },
+    ...(exposeTransactionStatus ? { getTransactionStatus: () => 'T' as const } : {}),
     query(statement: Statement, callback: (error: unknown, result?: Result | Result[]) => void) {
       void Promise.resolve().then(() => {
         try {
@@ -59,6 +58,7 @@ function controlStatement({ text }: Statement) {
 
 function schemaStatement({ text }: Statement, schema = 'receipts') {
   if (text.includes('current_schemas(false)')) return result('SELECT', [{ schema_name: schema }])
+  if (text.includes('pg_catalog.pg_inherits')) return result('SELECT')
   if (text.includes('pg_catalog.pg_index')) {
     return result('SELECT', [{ identity_column: 'command_id' }, { identity_column: 'request_key' }])
   }
@@ -66,6 +66,43 @@ function schemaStatement({ text }: Statement, schema = 'receipts') {
 }
 
 test.group('PostgreSQL driver contract without a server', () => {
+  test('prunes through the PostgreSQL locked batch query', async ({ assert }) => {
+    let batches = 0
+    const client = stubPostgres((statement) => {
+      if (statement.text.startsWith('WITH batch AS')) {
+        batches++
+        assert.include(statement.text, 'receipts.tableoid = batch.tableoid')
+        assert.include(statement.text, 'receipts.ctid = batch.ctid')
+        return result('DELETE')
+      }
+      if (statement.text.startsWith('select')) return result('SELECT')
+      return schemaStatement(statement) ?? controlStatement(statement)
+    })
+
+    assert.equal(await guard.pruneReceipts(client, { olderThan: new Date() }), 0)
+    assert.equal(batches, 1)
+  })
+
+  test('rejects storage-bearing relations with an incompatible persistence before access', async ({
+    assert,
+  }) => {
+    let accessCalls = 0
+    const client = stubPostgres((statement) => {
+      if (statement.text.includes('pg_catalog.pg_inherits')) return result('SELECT', [{ oid: 42 }])
+      return schemaStatement(statement) ?? controlStatement(statement)
+    })
+    const guarded = {
+      ...operation,
+      authorizeAccess: () => {
+        accessCalls++
+      },
+    }
+
+    const [outcome] = await Promise.allSettled([guard.execute(client, guarded, input)])
+    assert.equal(readOutcomeCode(outcome), 'E_RECEIPT_SCHEMA')
+    assert.equal(accessCalls, 0)
+  })
+
   test('uses the pg result shape and qualified tables through normal package entry points', async ({
     assert,
   }) => {
@@ -129,6 +166,43 @@ test.group('PostgreSQL driver contract without a server', () => {
     })
     assert.equal(await guard.pruneReceipts(client, { olderThan: new Date() }), 1)
     assert.isTrue(await guard.recoverPendingReceipt(client, 'receipt-id'))
+  })
+
+  test('supports execute and nested executeIn without a driver transaction-status getter', async ({
+    assert,
+  }) => {
+    const client = stubPostgres((statement) => {
+      const { text } = statement
+      return (
+        schemaStatement(statement) ??
+        (text.startsWith('INSERT INTO')
+          ? result('INSERT', [{ id: 'receipt-id' }])
+          : text.startsWith('update')
+            ? result('UPDATE', [], 1)
+            : text.startsWith('select')
+              ? result('SELECT')
+              : controlStatement(statement))
+      )
+    }, false)
+    const nested = {
+      ...operation,
+      work: async (context: { trx: TransactionClientContract }) => {
+        await context.trx.transaction((child) =>
+          guard.executeIn(child, operation, makeOperationInput(2))
+        )
+        return { saved: true }
+      },
+    }
+    const resultIn = await client.transaction(async (trx) => {
+      guard.assertSupportedConnection(trx)
+      return guard.executeIn(trx, nested, makeOperationInput(1))
+    })
+    assert.propertyVal(resultIn, 'replayed', false)
+    assert.propertyVal(
+      await guard.execute(client, operation, makeOperationInput(3)),
+      'replayed',
+      false
+    )
   })
 
   test('distinguishes schema errors from operational errors and missing savepoints', async ({

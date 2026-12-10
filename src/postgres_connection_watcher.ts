@@ -2,7 +2,7 @@ import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { DriverConnection, KnexClient, KnexQuery } from './connection_watcher.ts'
 
 type Lease = 'open' | 'unknown' | 'lost'
-type Observation = { lease: Lease; transactionId?: string; savepoints: string[] }
+type Observation = { lease: Lease; transactionId?: string; savepoints: string[]; failed?: boolean }
 
 type TransactionCommand = {
   kind: 'begin' | 'end' | 'rollback_to' | 'savepoint' | 'release'
@@ -135,9 +135,15 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       index++
       continue
     }
-    if (/[A-Za-z_]/.test(character)) {
-      const start = index++
-      while (index < sql.length && /[A-Za-z_0-9$]/.test(sql[index])) index++
+    const codePoint = String.fromCodePoint(sql.codePointAt(index)!)
+    if (/[A-Za-z_\p{L}]/u.test(codePoint)) {
+      const start = index
+      index += codePoint.length
+      while (index < sql.length) {
+        const nextCodePoint = String.fromCodePoint(sql.codePointAt(index)!)
+        if (!/[A-Za-z_0-9$\p{L}\p{M}\p{N}]/u.test(nextCodePoint)) break
+        index += nextCodePoint.length
+      }
       if (tokens.length < 5) tokens.push(sql.slice(start, index).toLowerCase())
       continue
     }
@@ -161,6 +167,13 @@ export class PostgresConnectionWatcher {
   #pools = new WeakMap<KnexClient, Map<string, DriverConnection>>()
   #observationsByPool = new WeakMap<KnexClient, Map<string, Observation>>()
 
+  #canConfirmOpen(observation: Observation, connection: DriverConnection | undefined) {
+    const status = transactionStatus(connection ?? ({} as DriverConnection))
+    return (
+      status === 'T' || (status !== 'I' && status !== 'E' && Boolean(observation.transactionId))
+    )
+  }
+
   #applyCommands(
     observation: Observation,
     connection: DriverConnection | undefined,
@@ -173,42 +186,56 @@ export class PostgresConnectionWatcher {
     }
     for (const command of commands) {
       if (command.kind === 'rollback_to') {
+        // A successful rollback-to clears PostgreSQL's failed transaction state. The query
+        // response is authoritative; a preceding query event may only be an optimistic hint.
+        observation.failed = false
         const index = command.savepoint ? observation.savepoints.lastIndexOf(command.savepoint) : -1
         if (index === observation.savepoints.length - 1) {
-          observation.lease = 'open'
+          observation.lease = this.#canConfirmOpen(observation, connection) ? 'open' : 'unknown'
         } else if (index >= 0) {
-          observation.lease = observation.savepoints
+          const invalidatesGuard = observation.savepoints
             .slice(index + 1)
             .some((name) => name.startsWith('drg_'))
-            ? 'lost'
-            : 'open'
+          observation.lease = invalidatesGuard
+            ? 'unknown'
+            : this.#canConfirmOpen(observation, connection)
+              ? 'open'
+              : 'unknown'
           observation.savepoints.length = index + 1
         } else {
-          observation.lease = observation.savepoints.length === 0 ? 'open' : 'lost'
+          observation.lease =
+            observation.savepoints.length === 0 && this.#canConfirmOpen(observation, connection)
+              ? 'open'
+              : 'unknown'
           observation.savepoints.length = 0
         }
       } else if (command.kind === 'release') {
         const index = command.savepoint ? observation.savepoints.lastIndexOf(command.savepoint) : -1
         if (index === observation.savepoints.length - 1 && index >= 0) {
           observation.savepoints.length = index
-          observation.lease = 'open'
+          observation.lease = this.#canConfirmOpen(observation, connection) ? 'open' : 'unknown'
         } else if (index >= 0) {
           const invalidatesGuard = observation.savepoints
             .slice(index)
             .some((name) => name.startsWith('drg_'))
           observation.savepoints.length = index
-          observation.lease = invalidatesGuard ? 'lost' : 'open'
+          observation.lease = invalidatesGuard
+            ? 'unknown'
+            : this.#canConfirmOpen(observation, connection)
+              ? 'open'
+              : 'unknown'
         } else {
-          observation.lease = observation.savepoints.length === 0 ? 'open' : 'lost'
+          observation.lease =
+            observation.savepoints.length === 0 && this.#canConfirmOpen(observation, connection)
+              ? 'open'
+              : 'unknown'
           observation.savepoints.length = 0
         }
       } else if (command.kind === 'savepoint') {
         if (command.savepoint) observation.savepoints.push(command.savepoint)
-        observation.lease =
-          transactionStatus(connection ?? ({} as DriverConnection)) === 'T' ? 'open' : 'unknown'
+        observation.lease = this.#canConfirmOpen(observation, connection) ? 'open' : 'unknown'
       } else if (command.kind === 'begin') {
-        observation.lease =
-          transactionStatus(connection ?? ({} as DriverConnection)) === 'T' ? 'open' : 'unknown'
+        observation.lease = this.#canConfirmOpen(observation, connection) ? 'open' : 'unknown'
       }
     }
   }
@@ -256,9 +283,11 @@ export class PostgresConnectionWatcher {
       }
       const commands = transactionCommands(query.sql)
       if (commands.length > 0) {
+        const status = transactionStatus(queryConnection(query) ?? ({} as DriverConnection))
         if (
           !('queryContext' in query) &&
-          transactionStatus(queryConnection(query) ?? ({} as DriverConnection)) === 'T'
+          (status === 'T' ||
+            ((status === undefined || status === null) && Boolean(observation.transactionId)))
         ) {
           // Knex sends nested transaction SAVEPOINT/RELEASE commands directly through the
           // driver and emits no query-response event for them. A query error will invalidate
@@ -272,10 +301,15 @@ export class PostgresConnectionWatcher {
       const { observation, connection } = observationFor(query)
       if (observation.lease === 'lost') return
       const code = (error as NodeJS.ErrnoException).code
-      if (code === '25P01' || transactionStatus(connection ?? ({} as DriverConnection)) === 'I') {
+      const status = transactionStatus(connection ?? ({} as DriverConnection))
+      if (code === '25P01' || status === 'I') {
         observation.lease = 'lost'
+      } else if (code === '25P02' || status === 'E') {
+        observation.lease = 'unknown'
+        observation.failed = true
       } else if (transactionCommands(query.sql).length > 0) {
         observation.lease = 'unknown'
+        observation.failed = true
       }
     })
     client.on('query-response', (_response, query) => {
@@ -302,10 +336,11 @@ export class PostgresConnectionWatcher {
     let observation = this.#bindings.get(connection)
     if (!observation || observation.lease === 'lost') return false
     const status = transactionStatus(connection)
-    if (status === 'I' || status === 'E') {
+    if (status === 'I') {
       observation.lease = 'lost'
       return false
     }
+    if (status === 'E') return false
     if (observation.lease === 'open' && observation.transactionId) return true
     try {
       const { rows } = (await trx.rawQuery(
@@ -324,8 +359,12 @@ export class PostgresConnectionWatcher {
       return true
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (code === '25P01' || code === '25P02') {
+      if (code === '25P01') {
         observation.lease = 'lost'
+        return false
+      }
+      if (code === '25P02') {
+        observation.lease = 'unknown'
         return false
       }
       throw error
@@ -334,7 +373,21 @@ export class PostgresConnectionWatcher {
 
   isOpen(connection: DriverConnection) {
     const status = transactionStatus(connection)
-    return this.#bindings.get(connection)?.lease === 'open' && status !== 'I'
+    return this.#bindings.get(connection)?.lease === 'open' && status !== 'I' && status !== 'E'
+  }
+
+  failedTransactionError(connection: DriverConnection) {
+    const observation = this.#bindings.get(connection)
+    if (observation?.lease === 'lost') return undefined
+    if (
+      observation?.failed ||
+      (transactionStatus(connection) === 'E' && observation?.transactionId)
+    ) {
+      return Object.assign(new Error('current PostgreSQL transaction is aborted'), {
+        code: '25P02',
+      })
+    }
+    return undefined
   }
 
   isLost(connection: DriverConnection) {

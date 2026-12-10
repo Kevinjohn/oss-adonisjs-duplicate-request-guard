@@ -176,6 +176,10 @@ export class ConnectionWatcher {
     return this.#states.get(connection)?.kind === 'lost'
   }
 
+  failedPostgresTransactionError(connection: DriverConnection) {
+    return this.#postgres.failedTransactionError(connection)
+  }
+
   verifyPostgresTransaction(trx: TransactionClientContract, connection: DriverConnection) {
     return this.#postgres.verifyTransaction(trx, connection)
   }

@@ -406,13 +406,17 @@ class RequestDeduplicator {
     if (trx.isCompleted) throw new E_TRANSACTION_LOST()
     this.#connections.trackBoundConnection(trx, connection)
     if (isPostgres(trx) && !(await this.#connections.verifyPostgresTransaction(trx, connection))) {
-      throw new E_TRANSACTION_LOST()
+      throw this.#connections.failedPostgresTransactionError(connection) ?? new E_TRANSACTION_LOST()
     }
     if (this.#connections.isLost(connection, isPostgres(trx))) throw new E_TRANSACTION_LOST()
     return connection
   }
 
   #assertOpenTransaction(trx: TransactionClientContract, connection: DriverConnection) {
+    if (isPostgres(trx)) {
+      const failedTransaction = this.#connections.failedPostgresTransactionError(connection)
+      if (failedTransaction) throw failedTransaction
+    }
     if (trx.isCompleted || !this.#connections.isTransactionOpen(connection, isPostgres(trx))) {
       throw new E_TRANSACTION_LOST()
     }
@@ -854,14 +858,14 @@ class RequestDeduplicator {
           const bindings = cutoff.startsWith('+') ? [PRUNE_BATCH_SIZE] : [cutoff, PRUNE_BATCH_SIZE]
           const result = (await trx.rawQuery(
             `WITH batch AS (
-               SELECT ctid FROM ${table}
+               SELECT tableoid, ctid FROM ${table}
                WHERE state = 'completed'${cutoffPredicate}
                ORDER BY updated_at, id
                LIMIT ? FOR UPDATE
              )
              DELETE FROM ${table} AS receipts
              USING batch
-             WHERE receipts.ctid = batch.ctid
+             WHERE receipts.tableoid = batch.tableoid AND receipts.ctid = batch.ctid
              RETURNING receipts.id`,
             bindings
           )) as { rows: unknown[] }

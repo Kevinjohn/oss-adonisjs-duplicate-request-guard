@@ -4,7 +4,7 @@ import { E_RECEIPT_SCHEMA } from './errors.ts'
 /** Finds the first permanent receipt table on the effective search path, excluding session schemas. */
 export async function resolvePostgresReceiptTable(
   trx: TransactionClientContract,
-  maxIdentityBytes = 1024
+  maxIdentityBytes?: number
 ) {
   try {
     const { rows } = (await trx.rawQuery(`
@@ -30,6 +30,25 @@ export async function resolvePostgresReceiptTable(
     // Take the same table lock as an insert before inspection. Concurrent requests share it,
     // while ordinary schema changes must wait until the transaction ends.
     await trx.rawQuery(`LOCK TABLE ${table} IN ROW EXCLUSIVE MODE`)
+    const { rows: incompatiblePartitions } = (await trx.rawQuery(
+      `WITH RECURSIVE receipt_relations(oid) AS (
+         SELECT relation.oid
+         FROM pg_catalog.pg_class AS relation
+         JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+         WHERE namespace.nspname = ? AND relation.relname = 'request_receipts'
+         UNION ALL
+         SELECT inheritance.inhrelid
+         FROM pg_catalog.pg_inherits AS inheritance
+         JOIN receipt_relations AS parent ON parent.oid = inheritance.inhparent
+       )
+       SELECT relation.oid
+       FROM receipt_relations
+       JOIN pg_catalog.pg_class AS relation ON relation.oid = receipt_relations.oid
+       WHERE relation.relkind NOT IN ('r', 'p') OR relation.relpersistence <> 'p'
+       LIMIT 1`,
+      [schema]
+    )) as { rows: { oid: number }[] }
+    if (incompatiblePartitions.length > 0) throw new E_RECEIPT_SCHEMA()
     await trx.rawQuery(`
       SELECT id, scope_id, command_id, operation, request_key, payload_hash, state,
              result, created_at, updated_at
@@ -54,6 +73,10 @@ export async function resolvePostgresReceiptTable(
         ON scope_collation.oid = scope_column.attcollation
       JOIN pg_catalog.pg_collation AS identity_collation
         ON identity_collation.oid = identity_column.attcollation
+      JOIN pg_catalog.pg_collation AS index_collation_0
+        ON index_collation_0.oid = idx.indcollation[0]
+      JOIN pg_catalog.pg_collation AS index_collation_1
+        ON index_collation_1.oid = idx.indcollation[1]
       JOIN pg_catalog.pg_am AS btree ON btree.amname = 'btree'
       JOIN pg_catalog.pg_opclass AS operation_class_0
         ON operation_class_0.oid = idx.indclass[0]
@@ -69,16 +92,16 @@ export async function resolvePostgresReceiptTable(
         AND operation_column.atttypid IN ('text'::pg_catalog.regtype, 'character varying'::pg_catalog.regtype)
         AND scope_column.atttypid IN ('text'::pg_catalog.regtype, 'character varying'::pg_catalog.regtype)
         AND identity_column.atttypid IN ('text'::pg_catalog.regtype, 'character varying'::pg_catalog.regtype)
-        AND (operation_column.atttypmod = -1 OR operation_column.atttypmod >= ? + 4)
-        AND (scope_column.atttypmod = -1 OR scope_column.atttypmod >= ? + 4)
-        AND (identity_column.atttypmod = -1 OR identity_column.atttypmod >= ? + 4)
+        AND (operation_column.atttypmod = -1 OR operation_column.atttypmod - 4 >= COALESCE(?::bigint, 0))
+        AND (scope_column.atttypmod = -1 OR scope_column.atttypmod - 4 >= COALESCE(?::bigint, 0))
+        AND (identity_column.atttypmod = -1 OR identity_column.atttypmod - 4 >= COALESCE(?::bigint, 0))
         AND operation_collation.collisdeterministic
         AND scope_collation.collisdeterministic
         AND identity_collation.collisdeterministic
+        AND index_collation_0.collisdeterministic
+        AND index_collation_1.collisdeterministic
         AND (
           (idx.indkey[0] = operation_column.attnum AND idx.indkey[1] = identity_column.attnum
-            AND idx.indcollation[0] = operation_collation.oid
-            AND idx.indcollation[1] = identity_collation.oid
             AND operation_class_0.opcmethod = btree.oid
             AND operation_class_0.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
             AND operation_class_0.opcdefault
@@ -95,8 +118,6 @@ export async function resolvePostgresReceiptTable(
                 AND identity_class_1.opcintype = 'text'::pg_catalog.regtype)))
           OR
           (idx.indkey[1] = operation_column.attnum AND idx.indkey[0] = identity_column.attnum
-            AND idx.indcollation[1] = operation_collation.oid
-            AND idx.indcollation[0] = identity_collation.oid
             AND operation_class_1.opcmethod = btree.oid
             AND operation_class_1.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
             AND operation_class_1.opcdefault
@@ -113,7 +134,7 @@ export async function resolvePostgresReceiptTable(
                 AND identity_class_0.opcintype = 'text'::pg_catalog.regtype)))
         )
     `,
-      [schema, maxIdentityBytes, maxIdentityBytes, maxIdentityBytes]
+      [schema, maxIdentityBytes ?? 0, maxIdentityBytes ?? 0, maxIdentityBytes ?? 0]
     )) as { rows: { identity_column: string }[] }
     const identities = new Set(indexes.map(({ identity_column }) => identity_column))
     if (!identities.has('command_id') || !identities.has('request_key'))
