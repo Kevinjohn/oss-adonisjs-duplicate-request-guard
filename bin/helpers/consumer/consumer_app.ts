@@ -113,9 +113,11 @@ try {
   const resolutionCheck = `import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { existsSync, realpathSync, readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 const appContext = new URL('./package.json', import.meta.url)
-const candidateContext = new URL('./node_modules/${packageName}/package.json', import.meta.url)
+const candidateContext = pathToFileURL(realpathSync(fileURLToPath(
+  new URL('./node_modules/${packageName}/package.json', import.meta.url)
+)))
 function packageInfo(context, name) {
   let directory = dirname(fileURLToPath(import.meta.resolve(name, context)))
   while (directory !== dirname(directory)) {
@@ -152,12 +154,14 @@ assert.equal(packageInfo(candidateContext, '@adonisjs/lucid').version, '22.0.0')
 assert.equal(packageInfo(candidateContext, 'typescript').version, '5.9.3')`
     : `assert.match(packageInfo(candidateContext, 'typescript').version, /^6\\./)`
 }
-assert.throws(() => import.meta.resolve('@adonisjs/assembler', candidateContext))
+assert.throws(() => import.meta.resolve('@adonisjs/assembler', candidateContext), {
+  code: 'ERR_MODULE_NOT_FOUND',
+})
 `
   await writeFile(join(appRoot, 'verify_resolution.mjs'), resolutionCheck)
   runCommand({
     command: process.execPath,
-    args: ['verify_resolution.mjs'],
+    args: ['--experimental-import-meta-resolve', 'verify_resolution.mjs'],
     cwd: appRoot,
     environment,
   })
@@ -212,14 +216,17 @@ async function runConsumerDatabase(
       user: environment.DB_USER,
       password: environment.DB_PASSWORD,
       database: environment.DB_DATABASE,
+      ssl: managedPostgresPassword === undefined ? undefined : false,
     })
   }
   let postgresConnected = false
+  let schemaCreated = false
   try {
     if (postgresClient && schema) {
       await postgresClient.connect()
       postgresConnected = true
       await postgresClient.query(`CREATE SCHEMA "${schema}"`)
+      schemaCreated = true
     }
     const output = stripVTControlCharacters(
       runCommand({
@@ -249,7 +256,7 @@ async function runConsumerDatabase(
     console.log(`Installed consumer passed (${profile}, ${database})`)
   } finally {
     try {
-      if (postgresClient && schema && postgresConnected) {
+      if (postgresClient && schema && schemaCreated) {
         await postgresClient.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
       }
     } finally {

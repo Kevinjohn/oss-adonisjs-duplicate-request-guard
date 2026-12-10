@@ -16,7 +16,6 @@
     "luxon": "^3.0.0"
   },
   "devDependencies": {
-    "@types/pg": "^8.0.0",
     "@adonisjs/tsconfig": "^2.0.0",
     "@poppinss/ts-exec": "^1.5.1",
     "@types/node": "^24.0.0",

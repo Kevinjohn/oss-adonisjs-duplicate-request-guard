@@ -55,8 +55,9 @@ function validateOptions({ containerName, port }: ManagedPostgresOptions) {
 }
 
 function assertContainerNameAvailable(containerName: string) {
+  const exactName = containerName.replaceAll('.', '[.]')
   const result = runDocker(
-    ['container', 'ls', '-a', '--filter', `name=^/${containerName}$`, '--format', '{{.ID}}'],
+    ['container', 'ls', '-a', '--filter', `name=^/${exactName}$`, '--format', '{{.ID}}'],
     10_000
   )
   const existing = requireDockerSuccess(result, 'container preflight')
@@ -97,7 +98,10 @@ function removeContainerIds(containerIds: string[]) {
     if (!/^[a-f0-9]{12,64}$/i.test(containerId)) {
       throw new Error('Docker returned an invalid owned container ID during cleanup')
     }
-    requireDockerSuccess(runDocker(['container', 'rm', '--force', containerId], 10_000), 'cleanup')
+    requireDockerSuccess(
+      runDocker(['container', 'rm', '--force', '--volumes', containerId], 10_000),
+      'cleanup'
+    )
   }
 }
 

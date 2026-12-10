@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict'
-import pg from 'pg'
 import { readdir, readFile } from 'node:fs/promises'
 import { ListLoader } from '@adonisjs/core/ace'
 import Configure from '@adonisjs/core/commands/configure'
 import { IgnitorFactory } from '@adonisjs/core/factories'
-import { AppFactory } from '@adonisjs/core/factories/app'
-import { LoggerFactory } from '@adonisjs/core/factories/logger'
-import { Emitter } from '@adonisjs/core/events'
-import { Database } from '@adonisjs/lucid/database'
 import type { QueryClientContract } from '@adonisjs/lucid/types/database'
 import {
   requestDeduplicator,
@@ -80,7 +75,6 @@ await ignitor.ace().handle(['configure', packageName])
 assert.deepEqual(await readdir(migrations), files)
 assert.equal(await readFile(new URL(files[0], migrations), 'utf8'), published)
 
-const app = new AppFactory().create(root, () => {})
 const clientType = process.env.DB_CLIENT
 assert.ok(
   clientType === 'pg' || clientType === 'better-sqlite3',
@@ -88,53 +82,52 @@ assert.ok(
 )
 const postgres = clientType === 'pg'
 const schema = process.env.DB_SCHEMA
-if (postgres) assert.match(schema ?? '', /^consumer_[a-f0-9]{32}$/)
-const postgresClient = postgres
-  ? new pg.Client({
-      host: process.env.DB_HOST,
-      port: Number(process.env.DB_PORT),
-      user: process.env.DB_USER,
-      password: process.env.DB_PASSWORD,
-      database: process.env.DB_DATABASE,
-      options: `-c search_path=${schema}`,
-    })
-  : undefined
-const db = new Database(
-  {
-    connection: 'test',
-    connections: {
-      test: postgres
-        ? {
-            client: 'pg',
-            connection: {
-              host: process.env.DB_HOST,
-              port: Number(process.env.DB_PORT),
-              user: process.env.DB_USER,
-              password: process.env.DB_PASSWORD,
-              database: process.env.DB_DATABASE,
-            },
-            searchPath: [schema!],
-          }
-        : { client: 'better-sqlite3', connection: { filename: ':memory:' } },
+if (postgres) assert.ok(schema && /^consumer_[a-f0-9]{32}$/.test(schema))
+const app = new IgnitorFactory()
+  .withCoreProviders()
+  .withCoreConfig()
+  .merge({
+    rcFileContents: { providers: [() => import('@adonisjs/lucid/database_provider')] },
+    config: {
+      database: {
+        connection: 'test',
+        connections: {
+          test: postgres
+            ? {
+                client: 'pg',
+                connection: {
+                  host: process.env.DB_HOST,
+                  port: Number(process.env.DB_PORT),
+                  user: process.env.DB_USER,
+                  password: process.env.DB_PASSWORD,
+                  database: process.env.DB_DATABASE,
+                },
+                searchPath: [schema],
+              }
+            : { client: 'better-sqlite3', connection: { filename: ':memory:' } },
+        },
+      },
     },
-  },
-  new LoggerFactory().create(),
-  new Emitter(app)
-)
+  })
+  .create(root, { importer: (specifier) => import(specifier) })
+  .createApp('test')
+await app.init()
 try {
-  if (postgresClient) {
-    await postgresClient.connect()
-    const { rows } = await postgresClient.query('SHOW server_version_num')
-    const major = Math.floor(Number(rows[0].server_version_num) / 10_000)
+  await app.boot()
+  assert.ok(app.isBooted)
+  const db = await app.container.make('lucid.db')
+  const client = db.connection()
+  if (postgres) {
+    const version = await client.rawQuery('SHOW server_version_num')
+    const major = Math.floor(Number(version.rows[0].server_version_num) / 10_000)
     assert.equal(major, 16, `The PostgreSQL consumer gate needs PostgreSQL 16; found ${major}`)
-    const currentSchema = await postgresClient.query('SELECT current_schema() AS name')
+    const currentSchema = await client.rawQuery('SELECT current_schema() AS name')
     assert.equal(
       currentSchema.rows[0].name,
       schema,
-      'The parent-owned schema must be selected before DDL'
+      'The Lucid migration connection must select the parent-owned schema before DDL'
     )
   }
-  const client = db.connection()
   const { default: Migration } = await import(new URL(files[0], migrations).href)
   await new Migration(client, 'receipts', false).execUp()
   let fresh = 0
@@ -228,9 +221,5 @@ try {
     console.log('Packed consumer SQLite migration and runtime checks passed.')
   }
 } finally {
-  try {
-    await db.manager.closeAll()
-  } finally {
-    await postgresClient?.end()
-  }
+  await app.terminate()
 }

@@ -5,12 +5,15 @@ set -euo pipefail
 fixture=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../tests/fixtures/release_consumer" && pwd)
 consumer=$(mktemp -d)
 schema=''
+schema_owner=''
 cleanup() {
   local status=$?
   trap - EXIT
+  trap '' INT TERM
   if [[ -n "$schema" ]]; then
-    if ! DB_SCHEMA="$schema" node --input-type=module >/dev/null 2>&1 <<'JS'
+    if ! DB_SCHEMA="$schema" SMOKE_SCHEMA_OWNER="$schema_owner" node --input-type=module >/dev/null 2>&1 <<'JS'
 import pg from 'pg'
+const schema = process.env.DB_SCHEMA
 const client = new pg.Client({
   host: process.env.DB_HOST,
   port: Number(process.env.DB_PORT),
@@ -20,7 +23,13 @@ const client = new pg.Client({
 })
 try {
   await client.connect()
-  await client.query(`DROP SCHEMA IF EXISTS "${process.env.DB_SCHEMA}" CASCADE`)
+  const { rows } = await client.query(
+    "SELECT obj_description(oid, 'pg_namespace') AS owner FROM pg_namespace WHERE nspname = $1",
+    [schema]
+  )
+  if (rows[0]?.owner === process.env.SMOKE_SCHEMA_OWNER) {
+    await client.query(`DROP SCHEMA "${schema}" CASCADE`)
+  }
 } finally {
   await client.end()
 }
@@ -37,6 +46,8 @@ JS
   exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 cp -- "$fixture/"{consumer.ts,adonisrc.ts,package.json,pnpm-workspace.yaml,tsconfig.json} "$consumer/"
 cp -- "${1:?Pass the path to the packed release candidate}" "$consumer/candidate.tgz"
 cd -- "$consumer"
@@ -55,10 +66,13 @@ if [[ "${DB_CLIENT:-}" == 'pg' ]]; then
     echo 'DB_DATABASE is required for the PostgreSQL release smoke.' >&2
     exit 1
   fi
-  if ! schema=$(node --input-type=module 2>/dev/null <<'JS'
-import { randomUUID } from 'node:crypto'
+  schema="consumer_$(node -p "require('node:crypto').randomUUID().replaceAll('-', '')")"
+  schema_owner=$(node -p "require('node:crypto').randomUUID()")
+  export DB_SCHEMA="$schema"
+  if ! SMOKE_SCHEMA_OWNER="$schema_owner" node --input-type=module 2>/dev/null <<'JS'
 import pg from 'pg'
-const schema = `consumer_${randomUUID().replaceAll('-', '')}`
+const schema = process.env.DB_SCHEMA
+const owner = process.env.SMOKE_SCHEMA_OWNER
 const client = new pg.Client({
   host: process.env.DB_HOST,
   port: Number(process.env.DB_PORT),
@@ -68,16 +82,15 @@ const client = new pg.Client({
 })
 try {
   await client.connect()
-  await client.query(`CREATE SCHEMA "${schema}"`)
-  console.log(schema)
+  // Both statements commit atomically so the parent can identify its schema after interruption.
+  await client.query(`CREATE SCHEMA "${schema}"; COMMENT ON SCHEMA "${schema}" IS '${owner}'`)
 } finally {
   await client.end()
 }
 JS
-  ); then
+  then
     echo 'Could not prepare the release smoke schema.' >&2
     exit 1
   fi
-  export DB_SCHEMA="$schema"
 fi
 pnpm smoke
