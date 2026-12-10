@@ -428,8 +428,23 @@ class RequestDeduplicator {
    * connection whose transaction already ended. User code already running can still
    * write, but its parent waits for it, so those writes stay inside the parent's open savepoint.
    */
-  #assertLive(frame: Frame) {
-    if (frame.connection) this.#assertOpenTransaction(frame.trx, frame.connection)
+  async #assertLive(frame: Frame) {
+    if (frame.connection && isPostgres(frame.trx)) {
+      const { connection, trx } = frame
+      if (trx.isCompleted || this.#connections.isLost(connection, true)) {
+        throw new E_TRANSACTION_LOST()
+      }
+      const failedTransaction = this.#connections.failedPostgresTransactionError(connection)
+      if (failedTransaction) throw failedTransaction
+      if (
+        !this.#connections.isTransactionOpen(connection, true) &&
+        !(await this.#connections.verifyPostgresTransaction(trx, connection))
+      ) {
+        throw new E_TRANSACTION_LOST()
+      }
+    } else if (frame.connection) {
+      this.#assertOpenTransaction(frame.trx, frame.connection)
+    }
     if (frame.phase.kind === 'aborted') throw new E_UNAWAITED_NESTED_OPERATION()
   }
 
@@ -437,8 +452,8 @@ class RequestDeduplicator {
    * Checked before RELEASE: an operation whose nested operation is still open fails instead, and its
    * rollback takes the nested operation's work too.
    */
-  #assertSettled(frame: Frame) {
-    this.#assertLive(frame)
+  async #assertSettled(frame: Frame) {
+    await this.#assertLive(frame)
     if (!this.#frames.isInnermost(frame)) throw new E_UNAWAITED_NESTED_OPERATION()
   }
 
@@ -498,7 +513,7 @@ class RequestDeduplicator {
             operation,
             input: admitted,
           })
-          this.#assertLive(frame)
+          await this.#assertLive(frame)
           return result
         } catch (error) {
           // An enclosing operation may abort this one before it publishes its outcome.
@@ -525,10 +540,10 @@ class RequestDeduplicator {
     operation,
     input,
   }: ClaimedRunInput<Payload, Authorization, Result>): Promise<TransactionRunResult<Result>> {
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     this.#frames.advance(frame, 'bind')
     const connection = (frame.connection = await this.#bindOpenTransaction(trx))
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     // A deferred transaction that reads before taking the writer lock can fail with SQLITE_BUSY_SNAPSHOT.
     const postgres = isPostgres(trx)
     const verifiedSchema = postgres ? undefined : await this.#schema.lockAndVerify(trx, connection)
@@ -542,23 +557,23 @@ class RequestDeduplicator {
     // A raw savepoint, not a knex child transaction: knex starts a child of `trx` only after its
     // previous child settles, so a nested executeIn or `trx.transaction()` in `work` would hang.
     const savepoint = `drg_${randomUUID().replaceAll('-', '')}`
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     await trx.rawQuery(`SAVEPOINT ${savepoint}`)
     this.#frames.advance(frame, 'openSavepoint')
     try {
-      this.#assertLive(frame)
+      await this.#assertLive(frame)
       // PostgreSQL schema errors can abort a statement, so verify inside the operation savepoint.
       const table = postgres
         ? await resolvePostgresReceiptTable(trx, input.maxIdentityBytes)
         : QUALIFIED_RECEIPTS_TABLE
-      this.#assertLive(frame)
+      await this.#assertLive(frame)
       await operation.authorizeAccess(context)
       const outcome = await this.#reserveAndRun({ trx, frame, operation, input, context, table })
-      this.#assertSettled(frame)
+      await this.#assertSettled(frame)
       this.#frames.advance(frame, 'releaseSavepoint')
       await trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
       this.#frames.advance(frame, 'confirmRelease')
-      this.#assertLive(frame)
+      await this.#assertLive(frame)
       return { outcome, verifiedSchema }
     } catch (error) {
       // Before any await: from here on a new child would not be waited for, so claim() refuses it.
@@ -594,7 +609,7 @@ class RequestDeduplicator {
   }: ReservationInput<Payload, Authorization, Result>): Promise<Outcome<Result>> {
     const { namespace, payloadHash, maxResultBytes } = input
     const writtenAt = new Date().toISOString()
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     // The unique indexes on (operation, command_id) and (operation, request_key) arbitrate;
     // RETURNING yields a row only when this insert won.
     const insertResult = (await trx.rawQuery(
@@ -616,7 +631,7 @@ class RequestDeduplicator {
     const insertedReceipts = Array.isArray(insertResult) ? insertResult : insertResult.rows
 
     if (insertedReceipts.length === 0) {
-      this.#assertLive(frame)
+      await this.#assertLive(frame)
       const matchingReceipts = await trx
         .from(receiptTableReference(trx, table))
         .select(
@@ -651,7 +666,7 @@ class RequestDeduplicator {
         throw new E_DUPLICATE_REQUEST_CONFLICT()
       }
       if (readReceiptState(row.state) === 'pending') throw new E_DUPLICATE_REQUEST_IN_PROGRESS()
-      this.#assertLive(frame)
+      await this.#assertLive(frame)
       let result = parseStoredResult<Result>(row.result, maxResultBytes)
       // Only an explicit redaction can replace the original result.
       const redaction = await input.authorizeReplay?.call(
@@ -660,7 +675,7 @@ class RequestDeduplicator {
         JSON.parse(row.result) as Result,
         input.requestIdentity
       )
-      this.#assertLive(frame)
+      await this.#assertLive(frame)
       if (redaction !== undefined) {
         if (typeof redaction !== 'object' || redaction === null || redaction.action !== 'redact') {
           throw new InvalidArgumentsException(
@@ -678,14 +693,14 @@ class RequestDeduplicator {
 
     // Fresh only, in role order: parsing of the client's opaque authorisation, the transactional
     // authorisation callback, then the write.
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     // Operation permits parser omission only when Authorization includes undefined.
     const authorization = operation.parseAuthorization?.(input.authorization) as Authorization
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     await operation.authorizeExecute?.(context, authorization)
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     const result = await operation.work(context, authorization)
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     this.#frames.advance(frame, 'close')
     internalHooks.emitClosing()
     await completeReceipt(

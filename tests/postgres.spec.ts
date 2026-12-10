@@ -534,6 +534,27 @@ if (postgresEnabled) {
         }
         assert.equal(afterInvalidBody[0].still_open, 1)
 
+        const atomicAndRollback = {
+          ...basicOperation,
+          work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+            await context.trx.rawQuery('SAVEPOINT atomic_body_rollback')
+            await context.trx.rawQuery(
+              `CREATE FUNCTION ${schema}.atomic_batch_body() RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT 1; END; ROLLBACK TO SAVEPOINT atomic_body_rollback`
+            )
+            return { body: 'atomic batch' }
+          },
+        }
+        assert.propertyVal(
+          await guard.executeIn(trx, atomicAndRollback, makeOperationInput(46)),
+          'replayed',
+          false
+        )
+        assert.propertyVal(
+          await guard.executeIn(trx, atomicAndRollback, makeOperationInput(46)),
+          'replayed',
+          true
+        )
+
         const rejected = {
           ...basicOperation,
           work: async (context: Parameters<typeof basicOperation.work>[0]) => {
