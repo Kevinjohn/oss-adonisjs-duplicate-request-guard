@@ -2,9 +2,13 @@
 
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { parseConsumerArguments } from './helpers/consumer/arguments.ts'
+import { ConsumerUsageError, parseConsumerArguments } from './helpers/consumer/arguments.ts'
 import { runConsumerApp } from './helpers/consumer/consumer_app.ts'
-import { interruptionExitCode, runCommand } from './helpers/consumer/harness.ts'
+import {
+  installConsumerSignals,
+  interruptionExitCode,
+  runCommand,
+} from './helpers/consumer/harness.ts'
 import { withManagedPostgres } from './helpers/consumer/managed_postgres.ts'
 import {
   externalPostgres,
@@ -31,6 +35,7 @@ async function packCandidate() {
 }
 
 let phase = 'candidate package build'
+installConsumerSignals()
 let profiles: ReturnType<typeof parseConsumerArguments>['profiles'] = []
 let databases: ReturnType<typeof parseConsumerArguments>['databases'] = []
 try {
@@ -64,7 +69,7 @@ try {
     await withManagedPostgres(makeManagedPostgresOptions(), runProfiles)
   }
 } catch (error) {
-  const reason = error instanceof Error ? `: ${error.message}` : ''
+  const reason = error instanceof ConsumerUsageError ? `: ${error.message}` : ''
   console.error(`Installed-consumer gate failed during ${phase}${reason}`)
   process.exitCode = 1
 } finally {

@@ -74,7 +74,8 @@ export function planChangedChecks(
   const formattable = present.filter((path) => path !== 'pnpm-lock.yaml')
   const specs = present.filter(isSpec)
   const postgresSpec = 'tests/postgres.spec.ts'
-  const defaultSpecs = specs.filter((path) => path !== postgresSpec)
+  const packedFilesSpec = 'tests/package_files.spec.ts'
+  const defaultSpecs = specs.filter((path) => path !== postgresSpec && path !== packedFilesSpec)
   const postgresSpecDeleted = changes.some(({ path, deleted }) => deleted && path === postgresSpec)
   const postgresSpecChanged = specs.includes(postgresSpec)
   const postgresInputs = paths.some(
@@ -90,6 +91,10 @@ export function planChangedChecks(
   const standalonePaths = paths.filter((path) => !isAccountKitIntegration(path))
   const shouldRunFullSuite = specs.length < standalonePaths.length
   const packageChanged = standalonePaths.some((path) => !isOutsidePackage(path))
+  const verifyBuiltExports =
+    packageChanged ||
+    paths.includes(packedFilesSpec) ||
+    paths.includes('tests/package_exports.spec.ts')
   const docsChanged = paths.some(isDocumentationInput)
   const formatAll = paths.some((path) => formatterInputs.some((input) => input.test(path)))
 
@@ -169,10 +174,13 @@ export function planChangedChecks(
       ['pnpm', 'test:pg', `--files=${postgresSpec}`],
       { countsTests: true, requiresTests: true, ownsPostgresContainer: true }
     ),
-    buildSuiteStep(packageChanged, 'no package source changed', 'build', ['pnpm', 'build']),
+    buildSuiteStep(verifyBuiltExports, 'no package or built-export inputs changed', 'build', [
+      'pnpm',
+      'build',
+    ]),
     buildSuiteStep(
-      packageChanged,
-      'no package source changed',
+      verifyBuiltExports,
+      'no package or built-export inputs changed',
       'built exports',
       ['pnpm', 'test:built-exports'],
       { countsTests: true, requiresTests: true }

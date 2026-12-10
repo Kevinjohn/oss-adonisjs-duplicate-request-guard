@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { ConsumerUsageError } from './arguments.ts'
 import { throwIfInterrupted } from './harness.ts'
 
 const image = 'postgres:16'
@@ -48,10 +49,10 @@ function requireDockerSuccess(result: DockerResult, action: string) {
 
 function validateOptions({ containerName, port }: ManagedPostgresOptions) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/.test(containerName)) {
-    throw new Error('DB_CONTAINER must be a valid Docker container name')
+    throw new ConsumerUsageError('DB_CONTAINER must be a valid Docker container name')
   }
   if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) {
-    throw new Error('DB_PORT must be an integer from 1 to 65535')
+    throw new ConsumerUsageError('DB_PORT must be an integer from 1 to 65535')
   }
 }
 
@@ -62,7 +63,11 @@ function assertContainerNameAvailable(containerName: string) {
     10_000
   )
   const existing = requireDockerSuccess(result, 'container preflight')
-  if (existing) throw new Error(`PostgreSQL container ${containerName} already exists`)
+  if (existing) {
+    throw new ConsumerUsageError(
+      'The selected Docker container already exists. Set a unique DB_CONTAINER.'
+    )
+  }
 }
 
 function ensureImage() {

@@ -67,6 +67,19 @@ test('a changed spec runs on its own and requires executed tests', ({ assert }) 
   })
 })
 
+test('changes to the packed-only spec select the build and dedicated validation', ({ assert }) => {
+  const paths = makeChangedPaths('tests/package_files.spec.ts')
+  const steps = listRunnableSteps(planChangedChecks(paths))
+  assert.deepEqual(steps.build, ['pnpm', 'build'])
+  assert.deepEqual(steps['built exports'], ['pnpm', 'test:built-exports'])
+  assert.isUndefined(steps.tests)
+  const staticPlan = planChangedChecks(paths, { static: true })
+  assert.deepInclude(staticPlan, {
+    label: 'built exports',
+    skip: '--static leaves out pnpm test:built-exports',
+  })
+})
+
 test('a PostgreSQL integration spec runs with PostgreSQL 16 without the coverage wrapper', ({
   assert,
 }) => {

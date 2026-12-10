@@ -11,7 +11,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Database } from './arguments.ts'
+import { ConsumerUsageError, type Database } from './arguments.ts'
 
 export const packageName = '@kevinjohn/adonisjs-request-deduplication'
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -83,7 +83,7 @@ export function readConsumerEnvironment(
   }
   if (externalPostgres) {
     if (!baseEnvironment.DB_DATABASE) {
-      throw new Error('DB_DATABASE is required when CONSUMER_PG_EXTERNAL=1')
+      throw new ConsumerUsageError('DB_DATABASE is required when CONSUMER_PG_EXTERNAL=1')
     }
     return {
       ...environment,

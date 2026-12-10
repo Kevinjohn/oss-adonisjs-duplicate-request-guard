@@ -15,6 +15,7 @@ const signalExitCodes = { SIGINT: 130, SIGTERM: 143 } as const
 let interruptedBy: keyof typeof signalExitCodes | undefined
 const activeChildren = new Set<ChildProcess>()
 const activeTerminations = new Map<ChildProcess, Promise<void>>()
+const terminationHandlers = new WeakMap<ChildProcess, (error?: unknown) => void>()
 
 function hasProcessGroup(groupId: number) {
   try {
@@ -74,15 +75,21 @@ function terminateChild(child: ChildProcess, graceMs = 5_000) {
   if (existing) return existing
   const termination = terminateOwnedChild(child, graceMs)
   activeTerminations.set(child, termination)
-  void termination.catch(() => undefined)
+  void termination.then(
+    () => terminationHandlers.get(child)?.(),
+    (error: unknown) => terminationHandlers.get(child)?.(error)
+  )
   return termination
 }
 
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(signal, () => {
-    interruptedBy ??= signal
-    for (const child of activeChildren) void terminateChild(child)
-  })
+/** Register signals only for the executable that owns consumer cleanup. */
+export function installConsumerSignals() {
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(signal, () => {
+      interruptedBy ??= signal
+      for (const child of activeChildren) void terminateChild(child)
+    })
+  }
 }
 
 /** The exit code for the signal that interrupted the run, if any. */
@@ -106,6 +113,14 @@ type CommandOptions = {
   terminationGraceMs?: number
 }
 
+type CommandOutcome = {
+  status: number | null
+  signal: NodeJS.Signals | null
+  stdout: string
+  error?: Error
+  cleanupError?: unknown
+}
+
 /** Run one bounded command without logging potentially sensitive child output. */
 export async function runCommand({
   command,
@@ -123,13 +138,7 @@ export async function runCommand({
   stopIfInterrupted()
   console.log(`\n[${relative(repoRoot, cwd) || '.'}] $ ${label}`)
   let timedOut = false
-  const result = await new Promise<{
-    status: number | null
-    signal: NodeJS.Signals | null
-    stdout: string
-    error?: Error
-    cleanupError?: unknown
-  }>((resolve) => {
+  const result = await new Promise<CommandOutcome>((resolve) => {
     const child = spawn(command, args, {
       cwd,
       env: environment,
@@ -151,30 +160,33 @@ export async function runCommand({
       timedOut = true
       void terminateChild(child, terminationGraceMs)
     }, timeoutMs)
-    child.once('error', (error) => {
+    let settled = false
+    const finish = (outcome: CommandOutcome) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
       activeChildren.delete(child)
-      resolve({ status: null, signal: null, stdout, error })
+      activeTerminations.delete(child)
+      terminationHandlers.delete(child)
+      resolve(outcome)
+    }
+    terminationHandlers.set(child, (cleanupError) => {
+      child.stdout.destroy()
+      child.stderr.destroy()
+      child.unref()
+      finish({ status: child.exitCode, signal: child.signalCode, stdout, cleanupError })
     })
+    child.once('error', (error) => finish({ status: null, signal: null, stdout, error }))
     child.once('close', (status, signal) => {
       clearTimeout(timer)
       const termination = activeTerminations.get(child)
       if (!termination) {
-        activeChildren.delete(child)
-        resolve({ status, signal, stdout })
+        finish({ status, signal, stdout })
         return
       }
       void termination.then(
-        () => {
-          activeTerminations.delete(child)
-          activeChildren.delete(child)
-          resolve({ status, signal, stdout })
-        },
-        (cleanupError: unknown) => {
-          activeTerminations.delete(child)
-          activeChildren.delete(child)
-          resolve({ status, signal, stdout, cleanupError })
-        }
+        () => finish({ status, signal, stdout }),
+        (cleanupError: unknown) => finish({ status, signal, stdout, cleanupError })
       )
     })
   })
@@ -185,7 +197,7 @@ export async function runCommand({
     )
   }
   stopIfInterrupted()
-  if (result.error || result.status !== 0) {
+  if (timedOut || result.error || result.status !== 0) {
     throw new Error(
       `${label} failed (${result.status ?? 'could not start'}${result.signal ? `, ${result.signal}` : ''}${timedOut ? ', timeout or output limit' : ''})`,
       { cause: result.error }

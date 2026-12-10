@@ -47,11 +47,16 @@ async function withPostgresAdmin<T>(
     statement_timeout: 10_000,
     lock_timeout: 5_000,
   })
-  await client.connect()
+  let connectionFailure: Error | undefined
+  client.on('error', (error: Error) => {
+    connectionFailure = error
+  })
   let result!: T
   let failure: unknown
   try {
+    await client.connect()
     result = await action(client)
+    if (connectionFailure) throw connectionFailure
   } catch (error) {
     failure = error
   }
