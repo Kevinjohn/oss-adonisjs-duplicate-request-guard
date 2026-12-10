@@ -7,22 +7,27 @@ import { makePostgresDatabase } from './helpers/postgres_database.ts'
 type Statement = { text: string; values: unknown[] }
 type Result = { command: string; rows: object[]; rowCount?: number }
 type Respond = (statement: Statement) => Result | Result[]
+type DriverState = { transactionId: string; status: 'I' | 'T' | 'E' }
 
 /** Replaces only the pg socket boundary. Lucid, Knex SQL compilation and pool events are real. */
-function stubPostgres(respond: Respond, exposeTransactionStatus = true) {
+function stubPostgres(
+  respond: Respond,
+  exposeTransactionStatus = true,
+  driverState: DriverState = { transactionId: 'driver-xid-1', status: 'T' }
+) {
   const db = makePostgresDatabase()
   getActiveTest()!.cleanup(() => db.manager.closeAll())
   const client = db.connection()
   const knex = client.getWriteClient().client
   knex.acquireRawConnection = async () => ({
-    ...(exposeTransactionStatus ? { getTransactionStatus: () => 'T' as const } : {}),
+    ...(exposeTransactionStatus ? { getTransactionStatus: () => driverState.status } : {}),
     query(statement: Statement, callback: (error: unknown, result?: Result | Result[]) => void) {
       void Promise.resolve().then(() => {
         try {
           callback(
             null,
             statement.text.startsWith('SELECT pg_catalog.pg_current_xact_id()')
-              ? result('SELECT', [{ transaction_id: 'driver-xid-1' }])
+              ? result('SELECT', [{ transaction_id: driverState.transactionId }])
               : respond(statement)
           )
         } catch (error) {
@@ -304,6 +309,156 @@ test.group('PostgreSQL driver contract without a server', () => {
       } finally {
         await trx.rollback()
       }
+    }
+  })
+
+  test('refuses stale cleanup after rollback-to recovers a replacement owner', async ({
+    assert,
+  }) => {
+    const state: DriverState = { transactionId: 'owner-before', status: 'T' }
+    let attemptedStaleRollback = false
+    const client = stubPostgres(
+      (statement) => {
+        const { text } = statement
+        if (text.startsWith('COMMIT; BEGIN; SAVEPOINT recovery;')) {
+          state.transactionId = 'replacement-owner'
+          state.status = 'E'
+          throw Object.assign(new Error('batch failed'), { code: '22012' })
+        }
+        if (text === 'ROLLBACK TO SAVEPOINT recovery') {
+          state.status = 'T'
+          return result('ROLLBACK')
+        }
+        if (text.startsWith('ROLLBACK TO SAVEPOINT drg_')) {
+          attemptedStaleRollback = true
+          return result('ROLLBACK')
+        }
+        if (text === 'SELECT 1') return result('SELECT', [{ value: 1 }])
+        if (text.startsWith('INSERT INTO')) return result('INSERT', [{ id: 'receipt-id' }])
+        if (text.startsWith('update')) return result('UPDATE', [], 1)
+        return schemaStatement(statement) ?? controlStatement(statement)
+      },
+      true,
+      state
+    )
+    const trx = await client.transaction()
+    try {
+      const originalError = new Error('preserve the work error')
+      const operationWithRecovery = {
+        ...operation,
+        work: async (context: { trx: TransactionClientContract }) => {
+          try {
+            await context.trx.rawQuery('COMMIT; BEGIN; SAVEPOINT recovery; SELECT 1 / 0')
+          } catch {
+            await context.trx.rawQuery('ROLLBACK TO SAVEPOINT recovery')
+          }
+          throw originalError
+        },
+      }
+      const [outcome] = await Promise.allSettled([
+        guard.executeIn(trx, operationWithRecovery, makeOperationInput(4)),
+      ])
+      assert.equal(outcome.status, 'rejected')
+      if (outcome.status === 'rejected') assert.equal(outcome.reason, originalError)
+      assert.isFalse(attemptedStaleRollback)
+      await trx.rawQuery('SELECT 1')
+    } finally {
+      await trx.rollback()
+    }
+  })
+
+  test('verifies owner identity after rolling back a nested savepoint', async ({ assert }) => {
+    const state: DriverState = { transactionId: 'owner-before', status: 'T' }
+    let rolledBack = false
+    let releasedAfterRollback = false
+    const client = stubPostgres(
+      (statement) => {
+        const { text } = statement
+        if (text.startsWith('SAVEPOINT drg_nested_probe')) return result('SAVEPOINT')
+        if (text.startsWith('ROLLBACK TO SAVEPOINT drg_')) {
+          rolledBack = true
+          state.transactionId = 'replacement-owner'
+          return result('ROLLBACK')
+        }
+        if (text.startsWith('RELEASE SAVEPOINT drg_') && rolledBack) {
+          releasedAfterRollback = true
+          return result('RELEASE')
+        }
+        if (text === 'SELECT 1') return result('SELECT', [{ value: 1 }])
+        if (text.startsWith('INSERT INTO')) return result('INSERT', [{ id: 'receipt-id' }])
+        if (text.startsWith('update')) return result('UPDATE', [], 1)
+        return schemaStatement(statement) ?? controlStatement(statement)
+      },
+      true,
+      state
+    )
+    const trx = await client.transaction()
+    try {
+      const originalError = new Error('preserve the work error')
+      const operationWithNestedSavepoint = {
+        ...operation,
+        work: async (context: { trx: TransactionClientContract }) => {
+          await context.trx.rawQuery('SAVEPOINT drg_nested_probe')
+          throw originalError
+        },
+      }
+      const [outcome] = await Promise.allSettled([
+        guard.executeIn(trx, operationWithNestedSavepoint, makeOperationInput(5)),
+      ])
+      assert.equal(outcome.status, 'rejected')
+      if (outcome.status === 'rejected') assert.equal(outcome.reason, originalError)
+      assert.isTrue(rolledBack)
+      assert.isFalse(releasedAfterRollback)
+      await trx.rawQuery('SELECT 1')
+    } finally {
+      await trx.rollback()
+    }
+  })
+
+  test('checks uncertain owner identity at the operation completion checkpoint', async ({
+    assert,
+  }) => {
+    const state: DriverState = { transactionId: 'owner-before', status: 'T' }
+    const client = stubPostgres(
+      (statement) => {
+        const { text } = statement
+        if (text.startsWith('COMMIT; BEGIN; SAVEPOINT recovery;')) {
+          state.transactionId = 'replacement-owner'
+          state.status = 'E'
+          throw Object.assign(new Error('batch failed'), { code: '22012' })
+        }
+        if (text === 'ROLLBACK TO SAVEPOINT recovery') {
+          state.status = 'T'
+          return result('ROLLBACK')
+        }
+        if (text === 'SELECT 1') return result('SELECT', [{ value: 1 }])
+        if (text.startsWith('INSERT INTO')) return result('INSERT', [{ id: 'receipt-id' }])
+        if (text.startsWith('update')) return result('UPDATE', [], 1)
+        return schemaStatement(statement) ?? controlStatement(statement)
+      },
+      true,
+      state
+    )
+    const trx = await client.transaction()
+    try {
+      const recoversAndReturns = {
+        ...operation,
+        work: async (context: { trx: TransactionClientContract }) => {
+          try {
+            await context.trx.rawQuery('COMMIT; BEGIN; SAVEPOINT recovery; SELECT 1 / 0')
+          } catch {
+            await context.trx.rawQuery('ROLLBACK TO SAVEPOINT recovery')
+          }
+          return { saved: true }
+        },
+      }
+      const [outcome] = await Promise.allSettled([
+        guard.executeIn(trx, recoversAndReturns, makeOperationInput(6)),
+      ])
+      assert.equal(readOutcomeCode(outcome), 'E_TRANSACTION_LOST')
+      await trx.rawQuery('SELECT 1')
+    } finally {
+      await trx.rollback()
     }
   })
 })

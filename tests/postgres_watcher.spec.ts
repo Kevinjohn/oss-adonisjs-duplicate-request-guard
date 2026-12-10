@@ -236,6 +236,35 @@ test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed trans
   emptyStack.queries.emit('query', releaseMissing)
   emptyStack.queries.emit('query-response', commandResponse(releaseMissing.sql), releaseMissing)
   assert.isTrue(emptyStack.watcher.isOpen(emptyStack.connection))
+
+  const xidConfirmed = makeWatcherHarness(null)
+  const xidTrx = {
+    rawQuery: async () => ({ rows: [{ transaction_id: '44' }] }),
+  } as unknown as TransactionClientContract
+  const establishOwner = xidConfirmed.query('SAVEPOINT host_owner')
+  xidConfirmed.queries.emit('query', establishOwner)
+  xidConfirmed.queries.emit('query-response', commandResponse(establishOwner.sql), establishOwner)
+  assert.isTrue(await xidConfirmed.watcher.verifyTransaction(xidTrx, xidConfirmed.connection))
+  const releaseOwner = xidConfirmed.query('RELEASE SAVEPOINT host_owner')
+  xidConfirmed.queries.emit('query', releaseOwner)
+  xidConfirmed.queries.emit('query-response', commandResponse(releaseOwner.sql), releaseOwner)
+  xidConfirmed.setStatus('E')
+  const failedWithinXid = xidConfirmed.query('SELECT failed')
+  xidConfirmed.queries.emit(
+    'query-error',
+    Object.assign(new Error('aborted transaction'), { code: '25P02' }),
+    failedWithinXid
+  )
+  xidConfirmed.setStatus(null)
+  assert.isFalse(xidConfirmed.watcher.isOpen(xidConfirmed.connection))
+  const untrackedRollback = xidConfirmed.query('ROLLBACK TO missing')
+  xidConfirmed.queries.emit('query', untrackedRollback)
+  xidConfirmed.queries.emit(
+    'query-response',
+    commandResponse(untrackedRollback.sql),
+    untrackedRollback
+  )
+  assert.isTrue(xidConfirmed.watcher.isOpen(xidConfirmed.connection))
   const directRollback = emptyStack.query('ROLLBACK TO absent', false)
   emptyStack.queries.emit('query', directRollback)
   assert.isTrue(emptyStack.watcher.isOpen(emptyStack.connection))
@@ -257,6 +286,38 @@ test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed trans
   observe('RELEASE missing')
   assert.isFalse(unverified.watcher.isLost(unverified.connection))
   assert.isFalse(unverified.watcher.isOpen(unverified.connection))
+})
+
+test('PostgreSQL watcher corroborates ambiguous SQL endings with backend command tags', async ({
+  assert,
+}) => {
+  const harness = makeWatcherHarness()
+  const trx = {
+    rawQuery: async () => ({ rows: [{ transaction_id: '44' }] }),
+  } as unknown as TransactionClientContract
+  const observe = (sql: string, command: string) => {
+    const query = harness.query(sql)
+    harness.queries.emit('query', query)
+    harness.queries.emit('query-response', { command }, query)
+  }
+
+  observe('SAVEPOINT drg_owner', 'SAVEPOINT')
+  assert.isTrue(await harness.watcher.verifyTransaction(trx, harness.connection))
+  const failedBoundary = harness.query('COMMIT; BEGIN; SAVEPOINT recovery; SELECT 1 / 0')
+  harness.queries.emit('query', failedBoundary)
+  harness.setStatus('E')
+  harness.queries.emit(
+    'query-error',
+    Object.assign(new Error('statement failed'), { code: '22012' }),
+    failedBoundary
+  )
+  harness.setStatus('T')
+  observe('ROLLBACK TO recovery', 'ROLLBACK')
+  assert.isFalse(harness.watcher.isOpen(harness.connection))
+
+  observe('ROLLBACK TO missing', 'SELECT')
+  assert.isTrue(harness.watcher.isOpen(harness.connection))
+  assert.isTrue(await harness.watcher.verifyTransaction(trx, harness.connection))
 })
 
 test('PostgreSQL watcher observes pre-bind pool events and Knex direct savepoint commands', ({

@@ -628,6 +628,78 @@ if (postgresEnabled) {
       assert.equal(await countRows(client, 'notes'), 2)
     })
 
+    test('preserves work errors and skips cleanup when recovery finds a replacement owner', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      const originalError = new Error('work failed after owner change')
+      const replaceOwner = {
+        ...basicOperation,
+        work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+          try {
+            await context.trx.rawQuery(
+              'COMMIT; BEGIN; SAVEPOINT drg_replacement_recovery; SELECT 1 / 0'
+            )
+          } catch {
+            await context.trx.rawQuery('ROLLBACK TO SAVEPOINT drg_replacement_recovery')
+          }
+          throw originalError
+        },
+      }
+
+      await client.transaction(async (trx) => {
+        guard.assertSupportedConnection(trx)
+        const error = await guard
+          .executeIn(trx, replaceOwner, makeOperationInput(47))
+          .catch((cause: unknown) => cause)
+        assert.equal(error, originalError)
+        await trx.rawQuery('SELECT 1')
+      })
+    })
+
+    test('verifies owner identity after rolling back a nested savepoint', async ({ assert }) => {
+      const { client } = await createPostgresDatabase()
+      const originalError = new Error('work failed after a nested savepoint')
+      const failAfterNestedSavepoint = {
+        ...basicOperation,
+        work: async (context: Parameters<typeof basicOperation.work>[0]) => {
+          await context.trx.rawQuery('SAVEPOINT drg_nested_probe')
+          throw originalError
+        },
+      }
+
+      await client.transaction(async (trx) => {
+        guard.assertSupportedConnection(trx)
+        const originalRawQuery = trx.rawQuery.bind(trx)
+        let rolledBack = false
+        Object.defineProperty(trx, 'rawQuery', {
+          configurable: true,
+          value: async (...args: Parameters<typeof trx.rawQuery>) => {
+            const [query] = args
+            const result = await originalRawQuery(...args)
+            if (typeof query === 'string' && query.startsWith('ROLLBACK TO SAVEPOINT drg_')) {
+              rolledBack = true
+            }
+            if (
+              rolledBack &&
+              typeof query === 'string' &&
+              query.includes('pg_catalog.pg_current_xact_id()')
+            ) {
+              return { rows: [{ transaction_id: '0' }] }
+            }
+            return result
+          },
+        })
+
+        const error = await guard
+          .executeIn(trx, failAfterNestedSavepoint, makeOperationInput(48))
+          .catch((cause: unknown) => cause)
+        assert.equal(error, originalError)
+        assert.isTrue(rolledBack)
+        await originalRawQuery('SELECT 1')
+      })
+    })
+
     test('tracks rollback-to batches and transaction replacement observed before the first bind', async ({
       assert,
     }) => {

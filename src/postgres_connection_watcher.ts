@@ -247,7 +247,7 @@ export class PostgresConnectionWatcher {
         // response is authoritative; a preceding query event may only be an optimistic hint.
         observation.failed = false
         const index = command.savepoint ? observation.savepoints.lastIndexOf(command.savepoint) : -1
-        if (index === observation.savepoints.length - 1) {
+        if (index >= 0 && index === observation.savepoints.length - 1) {
           observation.lease = this.#canConfirmOpen(observation, connection) ? 'open' : 'unknown'
         } else if (index >= 0) {
           const invalidatesGuard = observation.savepoints
@@ -260,10 +260,9 @@ export class PostgresConnectionWatcher {
               : 'unknown'
           observation.savepoints.length = index + 1
         } else {
-          observation.lease =
+          const canConfirmOpen =
             observation.savepoints.length === 0 && this.#canConfirmOpen(observation, connection)
-              ? 'open'
-              : 'unknown'
+          observation.lease = canConfirmOpen ? 'open' : 'unknown'
           observation.savepoints.length = 0
         }
       } else if (command.kind === 'release') {
