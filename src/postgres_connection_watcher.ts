@@ -74,6 +74,8 @@ export function transactionCommands(sql: string): TransactionCommand[] {
   let atomicDepth = 0
   let caseDepth = 0
   let previousWord = ''
+  const isRoutine = (token: (typeof tokens)[number] | undefined) =>
+    token === 'function' || token === 'procedure'
   const finish = () => {
     const [first, second, third, fourth, fifth] = tokens
     const name = (token: (typeof tokens)[number] | undefined) =>
@@ -137,6 +139,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       continue
     }
     if (character === '"') {
+      previousWord = ''
       const start = index + 1
       index = start
       let identifier = ''
@@ -161,6 +164,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       continue
     }
     if (character === "'") {
+      previousWord = ''
       const quote = character
       const escapedString =
         (/[Ee]/.test(sql[index - 1] ?? '') &&
@@ -187,6 +191,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
         .slice(index)
         .match(/^\$[A-Za-z_\u0080-\u{10FFFF}][A-Za-z_0-9\u0080-\u{10FFFF}]*\$|^\$\$/u)
       if (match) {
+        previousWord = ''
         dollarQuote = match[0]
         index += dollarQuote.length
         continue
@@ -194,6 +199,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
     }
     if (character === ';') {
       if (atomicDepth === 0) finish()
+      else previousWord = ''
       index++
       continue
     }
@@ -206,10 +212,14 @@ export function transactionCommands(sql: string): TransactionCommand[] {
         if (!/[A-Za-z_0-9$]/.test(nextCodePoint) && nextCodePoint.codePointAt(0)! < 0x80) break
         index += nextCodePoint.length
       }
-      if (tokens.length < 5 || tokens[0] === 'create') {
+      const routine =
+        tokens[0] === 'create' &&
+        (isRoutine(tokens[1]) ||
+          (tokens[1] === 'or' && tokens[2] === 'replace' && isRoutine(tokens[3])))
+      if (tokens.length < 5 || routine) {
         const word = sql.slice(start, index).toLowerCase()
         // A SQL-standard routine body is part of CREATE, with one backend completion tag.
-        if (tokens[0] === 'create') {
+        if (routine) {
           if (previousWord === 'begin' && word === 'atomic') atomicDepth++
           else if (atomicDepth > 0) {
             if (word === 'case') caseDepth++
@@ -224,6 +234,7 @@ export function transactionCommands(sql: string): TransactionCommand[] {
       }
       continue
     }
+    if (previousWord && character.trim()) previousWord = ''
     index++
   }
   finish()

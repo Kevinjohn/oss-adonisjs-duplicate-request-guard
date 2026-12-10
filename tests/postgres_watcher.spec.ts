@@ -60,6 +60,25 @@ test('PostgreSQL transaction scanner ignores commands inside SQL literals and co
   )
 })
 
+test('recognizes SQL routine bodies without treating CREATE TABLE names as an atomic body', ({
+  assert,
+}) => {
+  assert.deepEqual(
+    transactionCommands(
+      `CREATE TABLE begin (atomic integer);
+       COMMIT;
+       CREATE OR REPLACE FUNCTION begin(atomic integer) RETURNS integer
+         LANGUAGE SQL AS $$ SELECT 1; $$;
+       CREATE PROCEDURE sample() LANGUAGE SQL BEGIN /* boundary comment */ ATOMIC
+         SELECT CASE WHEN true THEN 1 ELSE 0 END;
+         SELECT 2;
+       END;
+       ROLLBACK;`
+    ),
+    [{ kind: 'end' }, { kind: 'end', savepoint: undefined }]
+  )
+})
+
 function makeWatcherHarness(
   status: 'I' | 'T' | 'E' | null | (() => 'I' | 'T' | 'E' | null) = 'T',
   exposesProtocol = true
