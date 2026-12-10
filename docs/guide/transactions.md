@@ -54,4 +54,4 @@ Lost-transaction detection covers connections after their first check. Without t
 the first deduplicated operation performs it, and an SQLite-ended transaction may not be detected
 until then.
 
-The [API overview](../reference/api.md) links to the method contracts and transaction boundaries.
+The [API overview](../reference/api-overview.md) links to the method contracts and transaction boundaries.

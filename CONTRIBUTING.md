@@ -69,7 +69,7 @@ repository root.
 
 Run `pnpm docs:check` immediately after installation. The other documentation commands generate API
 output from source and do not require a package build. Keep generated pages out of Git and link
-authored Markdown to tracked files such as the [API overview](docs/reference/api.md).
+authored Markdown to tracked files such as the [API overview](docs/reference/api-overview.md).
 
 `pnpm check:changed` selects `docs:check` and `docs:build` when Markdown, site configuration, API
 sources or documentation tooling change. With `--static`, it still checks source Markdown and

@@ -81,6 +81,6 @@ or payload with a reused identity conflicts.
 positive safe integer byte limits for identity, payload and result data; keep those values stable
 across retries.
 
-See the [operation type declarations](../../src/types.ts) and [API overview](api.md) for the
+See the [operation type declarations](../../src/types.ts) and [API overview](api-overview.md) for the
 exported types. The [receipt lifecycle](./) covers callback ordering, transaction behavior and
 stored-result rules.

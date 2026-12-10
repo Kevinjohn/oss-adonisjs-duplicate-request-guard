@@ -10,7 +10,7 @@ installation, operation callbacks, receipt transactions, replay visibility, main
 - [Receipt lifecycle](reference/): schema, replay rules, limits and maintenance.
 - [Operation contract](reference/operation-contract.md): callbacks, authorization and exact replay policy.
 - [Error reference](reference/errors.md): package error codes and their failure conditions.
-- [API overview](reference/api.md): TypeScript source and local API generation.
+- [API overview](reference/api-overview.md): TypeScript source and local API generation.
 
 ## Project files
 

@@ -27,4 +27,4 @@ pending rows. For a count above one, the diagnostic reports `updatedRowCount: 2`
 
 Underlying Lucid, SQLite and host callback errors propagate. `executeIn` leaves the outer transaction
 under host control after a failure; decide whether it remains usable or should be rolled back. See
-[transactions and retries](../guide/transactions.md) and the [API overview](api.md).
+[transactions and retries](../guide/transactions.md) and the [API overview](api-overview.md).
