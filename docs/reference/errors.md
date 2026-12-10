@@ -16,7 +16,7 @@ are available through its `errors` namespace. For example, `E_DUPLICATE_REQUEST_
 | `E_RECEIPT_SCHEMA`                           | The receipt table or its required unique indexes are missing or incompatible.                  |
 | `E_RECEIPT_CORRUPT` (500)                    | A matched stored receipt contains an unknown lifecycle state.                                  |
 | `E_RECEIPT_NOT_PENDING`                      | Receipt completion did not match exactly one pending receipt.                                  |
-| `E_TRANSACTION_LOST` (500)                   | The transaction has ended or SQLite ended its connection transaction.                          |
+| `E_TRANSACTION_LOST` (500)                   | The host transaction ended or was replaced underneath its Lucid client.                        |
 | `E_INVALID_OPERATION_FRAME_TRANSITION` (500) | An internal operation lifecycle transition is invalid.                                         |
 | `InvalidArgumentsException` (500)            | Host-supplied identity/limits/policy are invalid, or a method receives the wrong client kind.  |
 | `RuntimeException`                           | The connection uses an unsupported dialect or pool configuration.                              |

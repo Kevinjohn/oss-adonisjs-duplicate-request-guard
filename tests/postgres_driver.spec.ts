@@ -14,10 +14,18 @@ function stubPostgres(respond: Respond) {
   const client = db.connection()
   const knex = client.getWriteClient().client
   knex.acquireRawConnection = async () => ({
+    getTransactionStatus() {
+      return 'T'
+    },
     query(statement: Statement, callback: (error: unknown, result?: Result | Result[]) => void) {
       void Promise.resolve().then(() => {
         try {
-          callback(null, respond(statement))
+          callback(
+            null,
+            statement.text.startsWith('SELECT pg_catalog.pg_current_xact_id()')
+              ? result('SELECT', [{ transaction_id: 'driver-xid-1' }])
+              : respond(statement)
+          )
         } catch (error) {
           callback(error)
         }
@@ -88,18 +96,26 @@ test.group('PostgreSQL driver contract without a server', () => {
       }
       if (text.startsWith('update')) {
         assert.include(text, 'U&"driver.')
-        assert.include(text, 'operation = $')
+        assert.include(text, 'operation COLLATE pg_catalog."C" = $')
         receipt!.state = 'completed'
         receipt!.result = values[1]
         return result('UPDATE', [], 1)
       }
       if (text.startsWith('select')) {
-        assert.include(text, "octet_length(pg_catalog.convert_to(result, 'UTF8'))")
-        return result('SELECT', [receipt!])
+        if (text.includes("octet_length(pg_catalog.convert_to(result, 'UTF8'))")) {
+          assert.include(text, "octet_length(pg_catalog.convert_to(result, 'UTF8'))")
+          return result('SELECT', receipt ? [receipt] : [])
+        }
+        return result('SELECT')
       }
       if (text.startsWith('delete')) {
         assert.include(text, 'U&"driver.')
         return result('DELETE', [], 1)
+      }
+      if (text.startsWith('WITH batch AS')) {
+        const deleted = receipt
+        receipt = undefined
+        return result('DELETE', deleted ? [{ id: 'receipt-id' }] : [])
       }
       return controlStatement(statement)
     })
@@ -142,6 +158,35 @@ test.group('PostgreSQL driver contract without a server', () => {
       const [outcome] = await Promise.allSettled([guard.execute(client, operation, input)])
       assert.equal(readOutcomeCode(outcome), expected)
     }
+  })
+
+  test('rejects PostgreSQL NUL identities before authorization', async ({ assert }) => {
+    let accessCalls = 0
+    const client = stubPostgres(controlStatement)
+    const guarded = {
+      ...operation,
+      authorizeAccess: () => {
+        accessCalls++
+      },
+    }
+    for (const [field, value] of [
+      ['commandId', 'command\0id'],
+      ['requestKey', 'request\0key'],
+    ] as const) {
+      const request = makeOperationInput(2)
+      const outcome = await Promise.allSettled([
+        guard.execute(client, guarded, {
+          ...request,
+          requestIdentity: { ...request.requestIdentity, [field]: value },
+        }),
+      ])
+      assert.equal(readOutcomeCode(outcome[0]), 'E_INVALID_COMMAND_VALUE')
+    }
+    const scope = await Promise.allSettled([
+      guard.execute(client, guarded, { ...makeOperationInput(3), scopeId: 'bad\0scope' }),
+    ])
+    assert.equal(readOutcomeCode(scope[0]), 'E_INVALID_ARGUMENTS_EXCEPTION')
+    assert.equal(accessCalls, 0)
   })
 
   test('tracks each lease through driver error, rollback-to-savepoint and raw transaction ends', async ({

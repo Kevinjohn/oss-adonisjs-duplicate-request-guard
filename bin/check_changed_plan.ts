@@ -71,6 +71,17 @@ export function planChangedChecks(
   const present = changes.filter((change) => !change.deleted).map((change) => change.path)
   const formattable = present.filter((path) => path !== 'pnpm-lock.yaml')
   const specs = present.filter(isSpec)
+  const postgresSpecs = specs.filter((path) => path === 'tests/postgres.spec.ts')
+  const postgresSpecSet = new Set<string>(postgresSpecs)
+  const defaultSpecs = specs.filter((path) => !postgresSpecSet.has(path))
+  const postgresInputs = paths.some(
+    (path) =>
+      path === 'src/receipts.ts' ||
+      /^src\/postgres_.+\.ts$/.test(path) ||
+      path === 'tests/helpers/postgres_database.ts' ||
+      path === 'tests/postgres.spec.ts' ||
+      path === 'stubs/make/migration/create_request_receipts_table.stub'
+  )
   const standalonePaths = paths.filter((path) => !isAccountKitIntegration(path))
   const shouldRunFullSuite = specs.length < standalonePaths.length
   const packageChanged = standalonePaths.some((path) => !isOutsidePackage(path))
@@ -96,10 +107,10 @@ export function planChangedChecks(
       ? { label, skip: `--static leaves out ${command.join(' ')}` }
       : buildCheckStep(when, reason, label, command, stepOptions)
   const specsOnly = buildCheckStep(
-    specs.length > 0,
-    changes.length > 0 ? 'no test files changed' : 'no files changed',
+    defaultSpecs.length > 0,
+    defaultSpecs.length > 0 ? 'no test files changed' : 'no default test files changed',
     'tests',
-    ['pnpm', 'quick:test', ...specs.map((path) => `--files=${path}`)],
+    ['pnpm', 'quick:test', ...defaultSpecs.map((path) => `--files=${path}`)],
     { countsTests: true, requiresTests: true }
   )
 
@@ -146,6 +157,21 @@ export function planChangedChecks(
               requiresTests: true,
             },
           ]),
+    postgresSpecs.length > 0
+      ? buildCheckStep(
+          true,
+          'no PostgreSQL specs changed',
+          'postgres tests (Docker required)',
+          ['pnpm', 'test:pg', ...postgresSpecs.map((path) => `--files=${path}`)],
+          { countsTests: true, requiresTests: true }
+        )
+      : buildSuiteStep(
+          postgresInputs,
+          'no PostgreSQL integration input changed',
+          'postgres tests (Docker required)',
+          ['pnpm', 'test:pg', '--files=tests/postgres.spec.ts'],
+          { countsTests: true, requiresTests: true }
+        ),
     buildSuiteStep(packageChanged, 'no package source changed', 'build', ['pnpm', 'build']),
     buildSuiteStep(docsChanged, 'no documentation inputs changed', 'docs:build', [
       'pnpm',

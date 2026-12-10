@@ -74,6 +74,33 @@ if (postgresEnabled) {
       assert.equal(await code(guard.execute(client, basicOperation, input)), 'E_RECEIPT_SCHEMA')
     })
 
+    test('competing PostgreSQL pruners do not skip eligible rows across full batches', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      const rows = Array.from({ length: 2205 }, (_, index) => ({
+        id: `prune-${index}`,
+        scope_id: 'scope',
+        command_id: `command-${index}`,
+        operation: '["pruner",null]',
+        request_key: `request-${index}`,
+        payload_hash: 'a'.repeat(64),
+        state: 'completed',
+        result: '{}',
+        created_at: '2000-01-01T00:00:00.000Z',
+        updated_at: '2000-01-01T00:00:00.000Z',
+      }))
+      for (let index = 0; index < rows.length; index += 500) {
+        await client.table('request_receipts').insert(rows.slice(index, index + 500))
+      }
+      const results = await Promise.all([
+        guard.pruneReceipts(client, { olderThan: new Date('2001-01-01') }),
+        guard.pruneReceipts(client, { olderThan: new Date('2001-01-01') }),
+      ])
+      assert.equal(results[0] + results[1], rows.length)
+      assert.equal(await countRows(client, 'request_receipts'), 0)
+    })
+
     test('stores identities within the package byte limit past a VARCHAR column limit', async ({
       assert,
     }) => {
@@ -138,11 +165,6 @@ if (postgresEnabled) {
       await client.rawQuery(
         'ALTER TABLE request_receipts DROP CONSTRAINT request_receipts_operation_request_key_unique'
       )
-      await client.rawQuery(
-        'CREATE UNIQUE INDEX exact_request ON request_receipts (operation, request_key)'
-      )
-      // PostgreSQL invalidates a concurrent index when a duplicate defeats its unique build.
-      await client.rawQuery('DROP INDEX exact_request')
       await client.rawQuery(`
         INSERT INTO request_receipts SELECT 'duplicate-id', scope_id, 'duplicate-command',
           operation, request_key, payload_hash, state, result, created_at, updated_at
@@ -162,6 +184,108 @@ if (postgresEnabled) {
       )
       assert.deepEqual(rows, [{ indisvalid: false }])
       assert.equal(await code(guard.execute(client, basicOperation, input)), 'E_RECEIPT_SCHEMA')
+    })
+
+    test('rejects nondeterministic identity collations and undurable receipt tables before access', async ({
+      assert,
+    }) => {
+      const { client, schema } = await createPostgresDatabase()
+      let accessCalls = 0
+      const guarded = {
+        ...basicOperation,
+        authorizeAccess: () => {
+          accessCalls++
+        },
+      }
+      await client.rawQuery(
+        `CREATE COLLATION ${schema}.receipt_nondeterministic (provider = icu, locale = 'und-u-ks-level1', deterministic = false)`
+      )
+      await client.rawQuery(
+        `ALTER TABLE request_receipts ALTER COLUMN command_id TYPE text COLLATE ${schema}.receipt_nondeterministic USING command_id::text`
+      )
+      assert.equal(
+        await code(guard.execute(client, guarded, makeOperationInput(1))),
+        'E_RECEIPT_SCHEMA'
+      )
+      assert.equal(accessCalls, 0)
+      await client.rawQuery(
+        'ALTER TABLE request_receipts ALTER COLUMN command_id TYPE text COLLATE pg_catalog."C" USING command_id::text'
+      )
+      await client.rawQuery('ALTER TABLE request_receipts SET UNLOGGED')
+      assert.equal(
+        await code(guard.execute(client, guarded, makeOperationInput(2))),
+        'E_RECEIPT_SCHEMA'
+      )
+      assert.equal(accessCalls, 0)
+    })
+
+    test('rejects an undersized legacy identity column before access and accepts its documented conversion', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      let accessCalls = 0
+      const guarded = {
+        ...basicOperation,
+        authorizeAccess: () => {
+          accessCalls++
+        },
+      }
+      await client.rawQuery(
+        'ALTER TABLE request_receipts ALTER COLUMN command_id TYPE varchar(255) COLLATE pg_catalog."C" USING command_id::varchar(255)'
+      )
+      const longInput = {
+        ...makeOperationInput(3),
+        actorId: 'al'.repeat(180),
+        scopeId: 'sc'.repeat(180),
+        requestIdentity: { commandId: 'id'.repeat(180), requestKey: 'key'.repeat(100) },
+      }
+      assert.equal(await code(guard.execute(client, guarded, longInput)), 'E_RECEIPT_SCHEMA')
+      assert.equal(accessCalls, 0)
+      await client.rawQuery(
+        'ALTER TABLE request_receipts ALTER COLUMN scope_id TYPE varchar(255) COLLATE pg_catalog."C" USING scope_id::varchar(255)'
+      )
+      assert.equal(await code(guard.execute(client, guarded, longInput)), 'E_RECEIPT_SCHEMA')
+      assert.equal(accessCalls, 0)
+      await client.rawQuery(
+        `ALTER TABLE request_receipts
+          ALTER COLUMN scope_id TYPE text COLLATE pg_catalog."C" USING scope_id::text,
+          ALTER COLUMN command_id TYPE text COLLATE pg_catalog."C" USING command_id::text,
+          ALTER COLUMN operation TYPE text COLLATE pg_catalog."C" USING operation::text,
+          ALTER COLUMN request_key TYPE text COLLATE pg_catalog."C" USING request_key::text`
+      )
+      assert.propertyVal(await guard.execute(client, guarded, longInput), 'replayed', false)
+      assert.propertyVal(await guard.execute(client, guarded, longInput), 'replayed', true)
+    })
+
+    test('rejects PostgreSQL NUL identities before authorization', async ({ assert }) => {
+      const { client } = await createPostgresDatabase()
+      let accessCalls = 0
+      const guarded = {
+        ...basicOperation,
+        authorizeAccess: () => {
+          accessCalls++
+        },
+      }
+      for (const [field, value] of [
+        ['commandId', 'command\0id'],
+        ['requestKey', 'request\0key'],
+      ] as const) {
+        const input = makeOperationInput(4)
+        const result = await code(
+          guard.execute(client, guarded, {
+            ...input,
+            requestIdentity: { ...input.requestIdentity, [field]: value },
+          })
+        )
+        assert.equal(result, 'E_INVALID_COMMAND_VALUE')
+      }
+      assert.equal(
+        await code(
+          guard.execute(client, guarded, { ...makeOperationInput(5), scopeId: 'bad\0scope' })
+        ),
+        'E_INVALID_ARGUMENTS_EXCEPTION'
+      )
+      assert.equal(accessCalls, 0)
     })
 
     test('recovers from statement errors within an operation and preserves their SQLSTATE', async ({
@@ -255,6 +379,49 @@ if (postgresEnabled) {
         }
       }
       assert.equal(await countRows(client, 'notes'), 2)
+    })
+
+    test('tracks rollback-to batches and transaction replacement observed before the first bind', async ({
+      assert,
+    }) => {
+      const { client } = await createPostgresDatabase()
+      let accessCalls = 0
+      const guarded = {
+        ...basicOperation,
+        authorizeAccess: () => {
+          accessCalls++
+        },
+      }
+      await client.transaction(async (trx) => {
+        guard.assertSupportedConnection(trx)
+        await trx.rawQuery('SAVEPOINT host_recovery')
+        const first = await guard.executeIn(trx, guarded, makeOperationInput(10))
+        assert.isFalse(first.replayed)
+        await trx.rawQuery('SELECT 1; ROLLBACK WORK TO SAVEPOINT host_recovery;')
+        const retry = await guard.executeIn(trx, guarded, makeOperationInput(10))
+        assert.isFalse(retry.replayed)
+      })
+
+      for (const [sequence, boundary] of [
+        [11, 'ROLLBACK; BEGIN;'],
+        [12, 'ROLLBACK; BEGIN; SELECT 1 / 0;'],
+        [13, "SELECT 'slash\\'; COMMIT; BEGIN;"],
+      ] as const) {
+        await client.transaction(async (trx) => {
+          guard.assertSupportedConnection(trx)
+          try {
+            await trx.rawQuery(boundary)
+          } catch {
+            // The partial batch is deliberately caught by its host.
+          }
+          assert.equal(
+            await code(guard.executeIn(trx, guarded, makeOperationInput(sequence))),
+            'E_TRANSACTION_LOST'
+          )
+          await trx.rollback()
+        })
+      }
+      assert.equal(accessCalls, 2)
     })
 
     test('surfaces a missing operation savepoint as PostgreSQL 3B001', async ({ assert }) => {

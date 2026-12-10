@@ -1,63 +1,343 @@
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { DriverConnection, KnexClient, KnexQuery } from './connection_watcher.ts'
 
-type Lease = 'open' | 'ending' | 'lost'
+type Lease = 'open' | 'unknown' | 'lost'
+type Observation = { lease: Lease; transactionId?: string; savepoints: string[] }
 
-/** PostgreSQL query events carry Knex's driver connection ID, even in a multi-connection pool. */
+type TransactionCommand = {
+  kind: 'begin' | 'end' | 'rollback_to' | 'savepoint' | 'release'
+  savepoint?: string
+}
+
+/** Read transaction statements without treating comments or quoted SQL text as commands. */
+export function transactionCommands(sql: string): TransactionCommand[] {
+  const commands: TransactionCommand[] = []
+  const tokens: string[] = []
+  let index = 0
+  let blockDepth = 0
+  let dollarQuote = ''
+  const finish = () => {
+    const [first, second, third, fourth, fifth] = tokens
+    const savepoint = second === 'savepoint' ? third : second
+    if (first === 'commit' || first === 'end' || first === 'abort') {
+      commands.push({ kind: 'end' })
+    } else if (first === 'rollback') {
+      const target =
+        second === 'to'
+          ? third === 'savepoint'
+            ? fourth
+            : third
+          : (second === 'work' || second === 'transaction') && third === 'to'
+            ? fourth === 'savepoint'
+              ? fifth
+              : fourth
+            : undefined
+      commands.push({ kind: target ? 'rollback_to' : 'end', savepoint: target })
+    } else if (first === 'begin' || (first === 'start' && second === 'transaction')) {
+      commands.push({ kind: 'begin' })
+    } else if (first === 'prepare' && second === 'transaction') {
+      commands.push({ kind: 'end' })
+    } else if (first === 'savepoint') {
+      commands.push({ kind: 'savepoint', savepoint: second })
+    } else if (first === 'release') {
+      commands.push({ kind: 'release', savepoint })
+    }
+    tokens.length = 0
+  }
+
+  while (index < sql.length) {
+    const character = sql[index]
+    const next = sql[index + 1]
+    if (dollarQuote) {
+      if (sql.startsWith(dollarQuote, index)) {
+        index += dollarQuote.length
+        dollarQuote = ''
+      } else index++
+      continue
+    }
+    if (blockDepth > 0) {
+      if (character === '/' && next === '*') {
+        blockDepth++
+        index += 2
+      } else if (character === '*' && next === '/') {
+        blockDepth--
+        index += 2
+      } else index++
+      continue
+    }
+    if (character === '-' && next === '-') {
+      index += 2
+      while (index < sql.length && sql[index] !== '\n') index++
+      continue
+    }
+    if (character === '/' && next === '*') {
+      blockDepth = 1
+      index += 2
+      continue
+    }
+    if (character === '"') {
+      const start = index + 1
+      index = start
+      let identifier = ''
+      while (index < sql.length) {
+        if (sql[index] === '"') {
+          if (sql[index + 1] === '"') {
+            identifier += '"'
+            index += 2
+          } else {
+            index++
+            break
+          }
+        } else identifier += sql[index++]
+      }
+      if (
+        tokens.length > 0 &&
+        tokens.length < 5 &&
+        ['rollback', 'savepoint', 'release'].includes(tokens[0])
+      ) {
+        tokens.push(identifier)
+      }
+      continue
+    }
+    if (character === "'" || character === '"') {
+      const quote = character
+      const escapedString =
+        quote === "'" &&
+        ((/[Ee]/.test(sql[index - 1] ?? '') &&
+          (index < 2 || !/[A-Za-z0-9_$]/.test(sql[index - 2]))) ||
+          (sql[index - 1] === '&' &&
+            /[Uu]/.test(sql[index - 2] ?? '') &&
+            (index < 3 || !/[A-Za-z0-9_$]/.test(sql[index - 3]))))
+      index++
+      while (index < sql.length) {
+        if (sql[index] === quote) {
+          if (sql[index + 1] === quote) index += 2
+          else {
+            index++
+            break
+          }
+        } else if (escapedString && sql[index] === '\\' && sql[index + 1] !== undefined) {
+          index += 2
+        } else index++
+      }
+      continue
+    }
+    if (character === '$') {
+      const match = sql.slice(index).match(/^\$[A-Za-z_][A-Za-z_0-9]*\$|^\$\$/)
+      if (match) {
+        dollarQuote = match[0]
+        index += dollarQuote.length
+        continue
+      }
+    }
+    if (character === ';') {
+      finish()
+      index++
+      continue
+    }
+    if (/[A-Za-z_]/.test(character)) {
+      const start = index++
+      while (index < sql.length && /[A-Za-z_0-9$]/.test(sql[index])) index++
+      if (tokens.length < 5) tokens.push(sql.slice(start, index).toLowerCase())
+      continue
+    }
+    index++
+  }
+  finish()
+  return commands
+}
+
+function transactionStatus(connection: DriverConnection) {
+  try {
+    return connection.getTransactionStatus?.()
+  } catch {
+    return undefined
+  }
+}
+
+/** PostgreSQL query events carry Knex's driver connection ID, including before the first bind. */
 export class PostgresConnectionWatcher {
-  #bindings = new WeakMap<DriverConnection, Lease>()
+  #bindings = new WeakMap<DriverConnection, Observation>()
   #pools = new WeakMap<KnexClient, Map<string, DriverConnection>>()
+  #observationsByPool = new WeakMap<KnexClient, Map<string, Observation>>()
+
+  #applyCommands(
+    observation: Observation,
+    connection: DriverConnection | undefined,
+    commands: TransactionCommand[]
+  ) {
+    if (observation.lease === 'lost') return
+    if (commands.some(({ kind }) => kind === 'end')) {
+      observation.lease = 'lost'
+      return
+    }
+    for (const command of commands) {
+      if (command.kind === 'rollback_to') {
+        const index = command.savepoint ? observation.savepoints.lastIndexOf(command.savepoint) : -1
+        if (index === observation.savepoints.length - 1) {
+          observation.lease = 'open'
+        } else if (index >= 0) {
+          observation.lease = observation.savepoints
+            .slice(index + 1)
+            .some((name) => name.startsWith('drg_'))
+            ? 'lost'
+            : 'open'
+          observation.savepoints.length = index + 1
+        } else {
+          observation.lease = observation.savepoints.length === 0 ? 'open' : 'lost'
+          observation.savepoints.length = 0
+        }
+      } else if (command.kind === 'release') {
+        const index = command.savepoint ? observation.savepoints.lastIndexOf(command.savepoint) : -1
+        if (index === observation.savepoints.length - 1 && index >= 0) {
+          observation.savepoints.length = index
+          observation.lease = 'open'
+        } else if (index >= 0) {
+          const invalidatesGuard = observation.savepoints
+            .slice(index)
+            .some((name) => name.startsWith('drg_'))
+          observation.savepoints.length = index
+          observation.lease = invalidatesGuard ? 'lost' : 'open'
+        } else {
+          observation.lease = observation.savepoints.length === 0 ? 'open' : 'lost'
+          observation.savepoints.length = 0
+        }
+      } else if (command.kind === 'savepoint') {
+        if (command.savepoint) observation.savepoints.push(command.savepoint)
+        observation.lease =
+          transactionStatus(connection ?? ({} as DriverConnection)) === 'T' ? 'open' : 'unknown'
+      } else if (command.kind === 'begin') {
+        observation.lease =
+          transactionStatus(connection ?? ({} as DriverConnection)) === 'T' ? 'open' : 'unknown'
+      }
+    }
+  }
 
   watch(client: KnexClient) {
     if (this.#pools.has(client)) return
     const connections = new Map<string, DriverConnection>()
+    const observations = new Map<string, Observation>()
     this.#pools.set(client, connections)
+    this.#observationsByPool.set(client, observations)
     client.pool.on('acquireSuccess', (_id, connection) => {
       this.#bindings.delete(connection)
+      const observation = { lease: 'unknown' as const, savepoints: [] }
+      observations.set(connection.__knexUid, observation)
       connections.set(connection.__knexUid, connection)
     })
     client.pool.on('release', (connection) => {
       connections.delete(connection.__knexUid)
-      if (this.#bindings.has(connection)) this.#bindings.set(connection, 'lost')
+      const observation = observations.get(connection.__knexUid)
+      if (observation) observation.lease = 'lost'
+      this.#bindings.set(connection, { lease: 'lost', savepoints: [] })
+      observations.delete(connection.__knexUid)
     })
 
-    const bound = (query: KnexQuery) => connections.get(query.__knexUid)
+    const queryConnection = (query: KnexQuery) => connections.get(query.__knexUid)
+    const observationFor = (query: KnexQuery) => {
+      let observation = observations.get(query.__knexUid)
+      if (!observation) {
+        observation = { lease: 'unknown', savepoints: [] }
+        observations.set(query.__knexUid, observation)
+      }
+      const connection = queryConnection(query)
+      if (connection) this.#bindings.set(connection, observation)
+      return { observation, connection }
+    }
+
     client.on('query', (query) => {
-      const connection = bound(query)
-      if (!connection || this.#bindings.get(connection) === 'lost' || !query.__knexTxId) return
-      // Knex transaction boundaries bypass the runner and have no queryContext property.
+      if (!query.__knexTxId) return
+      const { observation } = observationFor(query)
+      if (observation.lease === 'lost') return
+      // Lucid/Knex's own owner completion has no queryContext and ends this lease.
       if (!('queryContext' in query) && (query.sql === 'COMMIT;' || query.sql === 'ROLLBACK')) {
-        this.#bindings.set(connection, 'ending')
+        observation.lease = 'lost'
+        return
+      }
+      const commands = transactionCommands(query.sql)
+      if (commands.length > 0) {
+        if (
+          !('queryContext' in query) &&
+          transactionStatus(queryConnection(query) ?? ({} as DriverConnection)) === 'T'
+        ) {
+          // Knex sends nested transaction SAVEPOINT/RELEASE commands directly through the
+          // driver and emits no query-response event for them. A query error will invalidate
+          // this optimistic observation before control returns to the caller.
+          this.#applyCommands(observation, queryConnection(query), commands)
+        } else observation.lease = 'unknown'
       }
     })
     client.on('query-error', (error, query) => {
-      const connection = bound(query)
-      if (!connection || !query.__knexTxId) return
-      // 25P02 leaves a failed transaction in place so ROLLBACK TO can recover it.
-      if ((error as NodeJS.ErrnoException).code === '25P01') {
-        this.#bindings.set(connection, 'lost')
+      if (!query.__knexTxId) return
+      const { observation, connection } = observationFor(query)
+      if (observation.lease === 'lost') return
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === '25P01' || transactionStatus(connection ?? ({} as DriverConnection)) === 'I') {
+        observation.lease = 'lost'
+      } else if (transactionCommands(query.sql).length > 0) {
+        observation.lease = 'unknown'
       }
     })
-    client.on('query-response', (response, query) => {
-      const connection = bound(query)
-      if (!connection || !query.__knexTxId || query.method !== 'raw') return
-      const results = Array.isArray(response) ? response : [response]
-      const ended = results.some(({ command }: { command?: string } = {}) => {
-        if (command === 'COMMIT') return true
-        if (command !== 'ROLLBACK') return false
-        // PostgreSQL reports both ROLLBACK and ROLLBACK TO as ROLLBACK.
-        const sql = query.sql.replaceAll(/\/\*[\s\S]*?\*\/|--[^\r\n]*/g, ' ')
-        return !/^\s*ROLLBACK\s+(?:(?:WORK|TRANSACTION)\s+)?TO\b/i.test(sql)
-      })
-      if (ended) this.#bindings.set(connection, 'lost')
+    client.on('query-response', (_response, query) => {
+      if (!query.__knexTxId) return
+      const commands = transactionCommands(query.sql)
+      if (commands.length === 0) return
+      const { observation, connection } = observationFor(query)
+      this.#applyCommands(observation, connection, commands)
     })
   }
 
   bind(client: KnexClient, connection: DriverConnection) {
+    const observations = this.#observationsByPool.get(client)!
+    const observation = observations.get(connection.__knexUid) ?? {
+      lease: 'unknown',
+      savepoints: [],
+    }
+    observations.set(connection.__knexUid, observation)
     this.#pools.get(client)!.set(connection.__knexUid, connection)
-    if (!this.#bindings.has(connection)) this.#bindings.set(connection, 'open')
+    this.#bindings.set(connection, observation)
+  }
+
+  async verifyTransaction(trx: TransactionClientContract, connection: DriverConnection) {
+    let observation = this.#bindings.get(connection)
+    if (!observation || observation.lease === 'lost') return false
+    const status = transactionStatus(connection)
+    if (status === 'I' || status === 'E') {
+      observation.lease = 'lost'
+      return false
+    }
+    if (observation.lease === 'open' && observation.transactionId) return true
+    try {
+      const { rows } = (await trx.rawQuery(
+        'SELECT pg_catalog.pg_current_xact_id()::text AS transaction_id'
+      )) as { rows: { transaction_id: string }[] }
+      const transactionId = rows[0]?.transaction_id
+      if (
+        !transactionId ||
+        (observation.transactionId && observation.transactionId !== transactionId)
+      ) {
+        observation.lease = 'lost'
+        return false
+      }
+      observation.transactionId = transactionId
+      observation.lease = 'open'
+      return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === '25P01' || code === '25P02') {
+        observation.lease = 'lost'
+        return false
+      }
+      throw error
+    }
   }
 
   isOpen(connection: DriverConnection) {
-    return this.#bindings.get(connection) === 'open'
+    const status = transactionStatus(connection)
+    return this.#bindings.get(connection)?.lease === 'open' && status !== 'I'
+  }
+
+  isLost(connection: DriverConnection) {
+    return this.#bindings.get(connection)?.lease === 'lost' || transactionStatus(connection) === 'I'
   }
 }

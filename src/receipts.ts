@@ -106,6 +106,18 @@ function assertIdentity(maxBytes: number, ...identity: unknown[]) {
   for (const value of identity) assertIdentitySize(value, maxBytes)
 }
 
+/** PostgreSQL's text protocol rejects U+0000 before a value can reach the receipt table. */
+function assertPostgresIdentity(commandId: string, requestKey: string, scopeId: string) {
+  if (commandId.includes('\0') || requestKey.includes('\0')) {
+    throw new E_INVALID_COMMAND_VALUE('Command identity fields cannot contain U+0000 on PostgreSQL')
+  }
+  if (scopeId.includes('\0')) {
+    throw new InvalidArgumentsException(
+      'Request deduplication scopeId cannot contain U+0000 on PostgreSQL'
+    )
+  }
+}
+
 /** Whether a stored identity field is text within the limit, checked before allocating its JSON. */
 function fitsIdentity(value: unknown, maxBytes: number): value is string {
   return (
@@ -176,7 +188,7 @@ function receiptTableReference(trx: TransactionClientContract, table: string) {
 }
 
 function identityCollation(trx: TransactionClientContract) {
-  return isPostgres(trx) ? '' : ' COLLATE BINARY'
+  return isPostgres(trx) ? ' COLLATE pg_catalog."C"' : ' COLLATE BINARY'
 }
 
 /** The receipt to complete and the serialised result to store in it. */
@@ -250,6 +262,7 @@ async function abortChildren(frames: OperationFrameTracker, frame: Frame) {
 interface AdmittedInput<Payload, Result> extends ExecuteInput<Payload> {
   namespace: string
   payloadHash: string
+  maxIdentityBytes: number
   maxResultBytes: number
   authorizeReplay: Operation<Payload, undefined, Result>['authorizeReplay']
 }
@@ -257,7 +270,8 @@ interface AdmittedInput<Payload, Result> extends ExecuteInput<Payload> {
 function snapshotInput<Payload, Authorization, Result>(
   input: ExecuteInput<Payload>,
   operation: Operation<Payload, Authorization, Result>,
-  options: ReceiptLimits
+  options: ReceiptLimits,
+  postgres: boolean
 ): AdmittedInput<Payload, Result> {
   const { name: operationName, authorizeReplay, replayVisibility } = operation
   if (
@@ -276,6 +290,9 @@ function snapshotInput<Payload, Authorization, Result>(
   assertIdentity(maxIdentityBytes, commandId, requestKey)
   assertHostIdentity(actorId, maxIdentityBytes, 'actorId')
   assertHostIdentity(scopeId, maxIdentityBytes, 'scopeId')
+  if (postgres) {
+    assertPostgresIdentity(commandId as string, requestKey as string, scopeId)
+  }
   assertHostIdentity(operationName, maxIdentityBytes, 'operation name')
   // A JSON tuple cannot be confused across the operation/actor boundary.
   const namespace = JSON.stringify([operationName, actorId])
@@ -293,6 +310,7 @@ function snapshotInput<Payload, Authorization, Result>(
     requestIdentity: Object.freeze({ commandId, requestKey }),
     namespace,
     payloadHash,
+    maxIdentityBytes,
     maxResultBytes,
     authorizeReplay,
     // Authorization stays opaque and lazy until a fresh receipt is reserved.
@@ -387,6 +405,9 @@ class RequestDeduplicator {
     const connection = await acquireBoundDriverConnection(trx)
     if (trx.isCompleted) throw new E_TRANSACTION_LOST()
     this.#connections.trackBoundConnection(trx, connection)
+    if (isPostgres(trx) && !(await this.#connections.verifyPostgresTransaction(trx, connection))) {
+      throw new E_TRANSACTION_LOST()
+    }
     if (this.#connections.isLost(connection, isPostgres(trx))) throw new E_TRANSACTION_LOST()
     return connection
   }
@@ -507,7 +528,10 @@ class RequestDeduplicator {
     try {
       this.#assertLive(frame)
       // PostgreSQL schema errors can abort a statement, so verify inside the operation savepoint.
-      const table = postgres ? await resolvePostgresReceiptTable(trx) : QUALIFIED_RECEIPTS_TABLE
+      const table = postgres
+        ? await resolvePostgresReceiptTable(trx, input.maxIdentityBytes)
+        : QUALIFIED_RECEIPTS_TABLE
+      this.#assertLive(frame)
       await operation.authorizeAccess(context)
       const outcome = await this.#reserveAndRun({ trx, frame, operation, input, context, table })
       this.#assertSettled(frame)
@@ -733,7 +757,7 @@ class RequestDeduplicator {
     const run = this.#executeInTransaction({
       trx,
       operation,
-      admitInput: () => snapshotInput(input, operation, limits),
+      admitInput: () => snapshotInput(input, operation, limits, isPostgres(trx)),
       onClaimed: (frame) => {
         claimed = frame
       },
@@ -773,7 +797,7 @@ class RequestDeduplicator {
       )
     }
     this.assertSupportedConnection(client)
-    const admitted = snapshotInput(input, operation, limits)
+    const admitted = snapshotInput(input, operation, limits, isPostgres(client))
     const { outcome, verifiedSchema } = await client.transaction((trx) =>
       this.#executeInTransaction({
         trx,
@@ -824,22 +848,46 @@ class RequestDeduplicator {
     }
     let total = 0
     for (;;) {
-      const deleted = await this.#withLockedReceipts(client, async (trx, table) => {
+      const batch = await this.#withLockedReceipts(client, async (trx, table) => {
+        if (isPostgres(trx)) {
+          const cutoffPredicate = cutoff.startsWith('+') ? '' : ' AND updated_at < ?'
+          const bindings = cutoff.startsWith('+') ? [PRUNE_BATCH_SIZE] : [cutoff, PRUNE_BATCH_SIZE]
+          const result = (await trx.rawQuery(
+            `WITH batch AS (
+               SELECT ctid FROM ${table}
+               WHERE state = 'completed'${cutoffPredicate}
+               ORDER BY updated_at, id
+               LIMIT ? FOR UPDATE
+             )
+             DELETE FROM ${table} AS receipts
+             USING batch
+             WHERE receipts.ctid = batch.ctid
+             RETURNING receipts.id`,
+            bindings
+          )) as { rows: unknown[] }
+          const deleted = result.rows.length
+          if (deleted === PRUNE_BATCH_SIZE) return { deleted, exhausted: false }
+          const remaining = await selectEligible(
+            trx.from(receiptTableReference(trx, table)).select('id')
+          ).first()
+          return { deleted, exhausted: remaining === null || remaining === undefined }
+        }
         // The schema check does not require a unique id, so the outer delete repeats the filter.
         // SQLite allows a NULL id under a text primary key, and `IN` never matches NULL, so the
         // delete takes NULL-id rows directly. Otherwise each one would shorten a full batch and end
         // the run with eligible rows left.
-        const batch = selectEligible(
+        const selected = selectEligible(
           trx.from(receiptTableReference(trx, table)).select('id')
         ).limit(PRUNE_BATCH_SIZE)
-        return Number(
+        const deleted = Number(
           await selectEligible(trx.from(receiptTableReference(trx, table)))
-            .where((query) => void query.whereIn('id', batch).orWhereNull('id'))
+            .where((query) => void query.whereIn('id', selected).orWhereNull('id'))
             .delete()
         )
+        return { deleted, exhausted: deleted < PRUNE_BATCH_SIZE }
       })
-      total += deleted
-      if (deleted < PRUNE_BATCH_SIZE) return total
+      total += batch.deleted
+      if (batch.exhausted) return total
       await pause(PRUNE_PAUSE_MS)
     }
   }

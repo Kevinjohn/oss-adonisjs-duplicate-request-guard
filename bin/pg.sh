@@ -6,6 +6,8 @@ name="${DB_CONTAINER:-request-dedup-pg16}"
 port="${DB_PORT:-55433}"
 owner_label=org.kevinjohn.request-dedup.worktree
 mode_label=org.kevinjohn.request-dedup.mode
+invocation_label=org.kevinjohn.request-dedup.invocation
+invocation_id="${BASHPID}-${RANDOM}-${RANDOM}"
 command="${1:-}"
 
 fail() { echo "$*" >&2; exit 1; }
@@ -30,6 +32,41 @@ fi
 
 container=''
 child=''
+retain_container=false
+pending_signal=''
+creating_container=false
+launching_child=false
+
+# ShellCheck does not follow the EXIT trap into cleanup.
+# shellcheck disable=SC2329
+remove_invocation_container() {
+  local ids
+  ids="$(docker container ls -aq --no-trunc --filter "label=$owner_label=$root" \
+    --filter "label=$invocation_label=$invocation_id")" || return 1
+  if [ -n "$ids" ]; then
+    local -a container_ids=()
+    mapfile -t container_ids <<<"$ids"
+    docker container rm -fv "${container_ids[@]}" >/dev/null
+  fi
+}
+
+signal_status() {
+  case "$1" in
+    HUP) echo 129 ;;
+    INT) echo 130 ;;
+    TERM) echo 143 ;;
+  esac
+}
+
+# ShellCheck does not follow the HUP, INT and TERM traps.
+# shellcheck disable=SC2329
+handle_signal() {
+  if [ -z "$pending_signal" ]; then pending_signal="$1"; fi
+  if [ -n "$child" ] || { [ "$creating_container" != true ] && [ "$launching_child" != true ]; }; then
+    exit "$(signal_status "$pending_signal")"
+  fi
+}
+
 # ShellCheck does not follow the EXIT trap into this function.
 # shellcheck disable=SC2329
 cleanup() {
@@ -37,29 +74,42 @@ cleanup() {
   trap - EXIT
   trap '' HUP INT TERM
   if [ -n "$child" ]; then
-    kill -TERM -- "-$child" 2>/dev/null || true
-    for ((attempt = 0; attempt < 50; attempt++)); do
-      if ! kill -0 -- "-$child" 2>/dev/null; then break; fi
-      sleep 0.1
-    done
-    kill -KILL -- "-$child" 2>/dev/null || true
+    if kill -0 -- "-$child" 2>/dev/null; then
+      kill -TERM -- "-$child" 2>/dev/null || true
+      for ((attempt = 0; attempt < 50; attempt++)); do
+        if ! kill -0 -- "-$child" 2>/dev/null; then break; fi
+        sleep 0.1
+      done
+      if kill -0 -- "-$child" 2>/dev/null; then
+        kill -KILL -- "-$child" 2>/dev/null || true
+      fi
+    fi
     wait "$child" 2>/dev/null || true
   fi
   if [ -n "$container" ] && ! docker container rm -fv "$container" >/dev/null; then
     echo "Cleanup failed for PostgreSQL container $container" >&2
     if [ "$result" -eq 0 ]; then result=1; fi
+  elif [ -z "$container" ] && [ "$retain_container" != true ] && ! remove_invocation_container; then
+    echo "Cleanup failed for PostgreSQL invocation $invocation_id" >&2
+    if [ "$result" -eq 0 ]; then result=1; fi
   fi
   exit "$result"
 }
 trap 'cleanup "$?"' EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'handle_signal HUP' HUP
+trap 'handle_signal INT' INT
+trap 'handle_signal TERM' TERM
 
-container="$(docker container create --name "$name" --label "$owner_label=$root" \
+creating_container=true
+create_status=0
+container="$(trap '' HUP INT TERM; docker container create --name "$name" \
+  --label "$owner_label=$root" --label "$invocation_label=$invocation_id" \
   --label "$mode_label=$command" --publish "127.0.0.1:$port:5432" \
   --env POSTGRES_USER=package_test --env POSTGRES_PASSWORD=package_test \
-  --env POSTGRES_DB=package_test postgres:16)"
+  --env POSTGRES_DB=package_test postgres:16)" || create_status=$?
+creating_container=false
+if [ -n "$pending_signal" ]; then exit "$(signal_status "$pending_signal")"; fi
+if (( create_status != 0 )); then exit "$create_status"; fi
 docker container start "$container" >/dev/null
 
 ready=false
@@ -78,6 +128,7 @@ docker exec "$container" postgres --version
 echo "PostgreSQL listening on 127.0.0.1:$port ($name)"
 
 if [ "$command" = start ]; then
+  retain_container=true
   container=''
   exit
 fi
@@ -92,8 +143,12 @@ else
   test_script='quick:test'
 fi
 set -m
+pending_signal=''
+launching_child=true
 pnpm "$test_script" "$@" &
 child=$!
+launching_child=false
+if [ -n "$pending_signal" ]; then exit "$(signal_status "$pending_signal")"; fi
 if wait "$child"; then result=0; else result=$?; fi
 child=''
 exit "$result"

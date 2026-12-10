@@ -50,9 +50,9 @@ node ace configure @kevinjohn/adonisjs-request-deduplication
 `database/migrations`. If the Lucid connection sets `migrations.paths`, include the publication
 directory there or move the migration into one of those paths. Then run `node ace migration:run`.
 The receipt table must have full unique indexes on `(operation, command_id)` and
-`(operation, request_key)`, with BINARY collation on both columns of each index, as created by
-the published migration. If either is missing or
-incompatible, execution throws `E_RECEIPT_SCHEMA` before calling `authorizeAccess`.
+`(operation, request_key)`. SQLite indexes use BINARY collation; PostgreSQL indexes must use
+deterministic text comparison with standard btree equality. If either is missing or incompatible,
+execution throws `E_RECEIPT_SCHEMA` before calling `authorizeAccess`.
 
 For `0.3.1` and earlier under the old package name, see the
 [v0.3.1 README](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.3.1/README.md).
@@ -142,8 +142,11 @@ schema needs no new migration.
   `RuntimeException` before querying.
 - **PostgreSQL connections.** Use `pg` with `READ COMMITTED` (the PostgreSQL default). Unique
   receipt indexes arbitrate concurrent requests across pooled connections. The guard checks the
-  qualified receipt table in the first non-temporary schema on the search path that contains it.
-  PostgreSQL text and index size limits also apply when raising identity limits.
+  durable, qualified receipt table in the first non-temporary schema on the search path that
+  contains it. Identity columns must be deterministic `text` or `varchar` with standard btree
+  equality and enough capacity for the configured byte limit. Queries compare identities using
+  PostgreSQL's bytewise `C` collation. PostgreSQL text and index size limits also apply when raising
+  identity limits; U+0000 is rejected before authorization.
 - **Frozen payload.** The guard takes a canonical JSON snapshot at dispatch. The hash and all
   callbacks use that snapshot, including its nested objects and arrays.
 - **Database-only callbacks.** Authorisation callbacks and `work` may run again if the host
@@ -166,8 +169,9 @@ schema needs no new migration.
   refuse a transaction client, including the one `db.connection()` returns under Lucid's global
   test transaction. In such a test, call `executeIn` inside the test's transaction, or isolate with
   `truncate()` or `migrate()`.
-- **Check connections at boot.** Lost-transaction detection (`E_TRANSACTION_LOST`) covers what
-  happens on a connection after its first check. Call
+- **Check connections at boot.** Lost-transaction detection (`E_TRANSACTION_LOST`) observes what
+  happens on a connection after its first check and validates the PostgreSQL transaction identity
+  before authorization. Call
   `requestDeduplicator.assertSupportedConnection(db.connection())` in a preload for each
   connection, and again after reopening one. Otherwise the check runs at the first deduplicated
   call.

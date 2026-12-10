@@ -1,0 +1,285 @@
+import { test } from '@japa/runner'
+import { EventEmitter } from 'node:events'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import {
+  PostgresConnectionWatcher,
+  transactionCommands,
+} from '../src/postgres_connection_watcher.ts'
+import type { DriverConnection, KnexClient, KnexQuery } from '../src/connection_watcher.ts'
+
+test('PostgreSQL transaction scanner recognizes boundaries and savepoint variants', ({
+  assert,
+}) => {
+  assert.deepEqual(
+    transactionCommands(
+      'BEGIN; START TRANSACTION; COMMIT; END; ABORT; PREPARE TRANSACTION x; SAVEPOINT x; RELEASE SAVEPOINT x; ROLLBACK; ROLLBACK TO x; ROLLBACK TO SAVEPOINT x; ROLLBACK WORK TO SAVEPOINT x; ROLLBACK TRANSACTION TO x; SAVEPOINT "a""b"; RELEASE "a""b"'
+    ),
+    [
+      { kind: 'begin' },
+      { kind: 'begin' },
+      { kind: 'end' },
+      { kind: 'end' },
+      { kind: 'end' },
+      { kind: 'end' },
+      { kind: 'savepoint', savepoint: 'x' },
+      { kind: 'release', savepoint: 'x' },
+      { kind: 'end', savepoint: undefined },
+      { kind: 'rollback_to', savepoint: 'x' },
+      { kind: 'rollback_to', savepoint: 'x' },
+      { kind: 'rollback_to', savepoint: 'x' },
+      { kind: 'rollback_to', savepoint: 'x' },
+      { kind: 'savepoint', savepoint: 'a"b' },
+      { kind: 'release', savepoint: 'a"b' },
+    ]
+  )
+})
+
+test('PostgreSQL transaction scanner ignores commands inside SQL literals and comments', ({
+  assert,
+}) => {
+  assert.deepEqual(
+    transactionCommands(
+      String.raw`SELECT 'COMMIT; ROLLBACK TO hidden', E'escaped \' COMMIT; still string', U&'escaped \0061 COMMIT; still string', $$COMMIT;$$, $tag$ROLLBACK;$tag$ /* outer /* nested COMMIT; */ comment */ -- COMMIT;
+      SELECT 1; ROLLBACK WORK TO "quoted"; RELEASE SAVEPOINT "saved"; SELECT 'slash \'; COMMIT`
+    ),
+    [
+      { kind: 'rollback_to', savepoint: 'quoted' },
+      { kind: 'release', savepoint: 'saved' },
+      { kind: 'end' },
+    ]
+  )
+})
+
+function makeWatcherHarness(status: 'I' | 'T' | 'E' | null | (() => 'I' | 'T' | 'E' | null) = 'T') {
+  const pool = new EventEmitter()
+  const queries = new EventEmitter()
+  const client = {
+    pool,
+    on: (event: string, listener: (...args: unknown[]) => void) => queries.on(event, listener),
+  } as unknown as KnexClient
+  const connection = {
+    __knexUid: 'watcher-connection',
+    getTransactionStatus: typeof status === 'function' ? status : () => status,
+  } satisfies DriverConnection
+  const watcher = new PostgresConnectionWatcher()
+  watcher.watch(client)
+  watcher.watch(client)
+  pool.emit('acquireSuccess', 1, connection)
+  watcher.bind(client, connection)
+  return {
+    client,
+    connection,
+    pool,
+    queries,
+    watcher,
+    query(sql: string, queryContext: boolean | undefined = true) {
+      const event: KnexQuery = {
+        __knexUid: connection.__knexUid,
+        __knexTxId: 'watcher-transaction',
+        sql,
+        ...(queryContext === true ? { queryContext: {} } : {}),
+      }
+      return event
+    },
+  }
+}
+
+test('PostgreSQL watcher validates transaction identity and keeps ended leases lost', async ({
+  assert,
+}) => {
+  const harness = makeWatcherHarness()
+  let transactionId = '42'
+  const trx = {
+    rawQuery: async () => ({ rows: [{ transaction_id: transactionId }] }),
+  } as unknown as TransactionClientContract
+  const savepoint = harness.query('SAVEPOINT drg_owner')
+  harness.queries.emit('query', savepoint)
+  harness.queries.emit('query-response', {}, savepoint)
+  assert.isTrue(await harness.watcher.verifyTransaction(trx, harness.connection))
+  assert.isTrue(await harness.watcher.verifyTransaction(trx, harness.connection))
+  assert.isTrue(harness.watcher.isOpen(harness.connection))
+
+  transactionId = '43'
+  const unknownBoundary = harness.query('SAVEPOINT later')
+  harness.queries.emit('query', unknownBoundary)
+  assert.isFalse(await harness.watcher.verifyTransaction(trx, harness.connection))
+  assert.isTrue(harness.watcher.isLost(harness.connection))
+
+  const replacement = harness.query('BEGIN')
+  harness.queries.emit('query', replacement)
+  harness.queries.emit('query-response', {}, replacement)
+  assert.isFalse(harness.watcher.isOpen(harness.connection))
+  harness.pool.emit('release', harness.connection)
+  harness.pool.emit('acquireSuccess', 2, harness.connection)
+  harness.watcher.bind(harness.client, harness.connection)
+  assert.isFalse(harness.watcher.isLost(harness.connection))
+})
+
+test('PostgreSQL watcher tracks savepoint cleanup and verifies an observed transaction', async ({
+  assert,
+}) => {
+  const harness = makeWatcherHarness()
+  const trx = {
+    rawQuery: async () => ({ rows: [{ transaction_id: '42' }] }),
+  } as unknown as TransactionClientContract
+  for (const sql of ['SAVEPOINT drg_owner', 'SAVEPOINT "trx_1"']) {
+    const query = harness.query(sql)
+    harness.queries.emit('query', query)
+    harness.queries.emit('query-response', {}, query)
+  }
+  const rollback = harness.query('ROLLBACK WORK TO SAVEPOINT "trx_1"')
+  harness.queries.emit('query', rollback)
+  harness.queries.emit('query-response', {}, rollback)
+  assert.isTrue(harness.watcher.isOpen(harness.connection))
+
+  const invalidatesCleanup = harness.query('RELEASE SAVEPOINT drg_owner')
+  harness.queries.emit('query', invalidatesCleanup)
+  harness.queries.emit('query-response', {}, invalidatesCleanup)
+  assert.isTrue(harness.watcher.isLost(harness.connection))
+
+  const aborted = makeWatcherHarness('E')
+  const failedScope = aborted.query('SAVEPOINT drg_failed')
+  aborted.queries.emit('query', failedScope)
+  assert.isFalse(await aborted.watcher.verifyTransaction(trx, aborted.connection))
+  assert.isTrue(aborted.watcher.isLost(aborted.connection))
+
+  const rolledBack = makeWatcherHarness()
+  for (const name of ['drg_owner', 'drg_nested']) {
+    const query = rolledBack.query(`SAVEPOINT ${name}`)
+    rolledBack.queries.emit('query', query)
+    rolledBack.queries.emit('query-response', {}, query)
+  }
+  const toOwner = rolledBack.query('ROLLBACK TO SAVEPOINT drg_owner')
+  rolledBack.queries.emit('query', toOwner)
+  rolledBack.queries.emit('query-response', {}, toOwner)
+  assert.isTrue(rolledBack.watcher.isLost(rolledBack.connection))
+
+  const missingTarget = makeWatcherHarness()
+  const owned = missingTarget.query('SAVEPOINT drg_owner')
+  missingTarget.queries.emit('query', owned)
+  missingTarget.queries.emit('query-response', {}, owned)
+  const missing = missingTarget.query('ROLLBACK TO no_such_savepoint')
+  missingTarget.queries.emit('query', missing)
+  missingTarget.queries.emit('query-response', {}, missing)
+  assert.isTrue(missingTarget.watcher.isLost(missingTarget.connection))
+
+  const nestedHost = makeWatcherHarness()
+  for (const name of ['host_before', 'host_after']) {
+    const query = nestedHost.query(`SAVEPOINT ${name}`)
+    nestedHost.queries.emit('query', query)
+    nestedHost.queries.emit('query-response', {}, query)
+  }
+  const hostRollback = nestedHost.query('ROLLBACK TO host_before')
+  nestedHost.queries.emit('query', hostRollback)
+  nestedHost.queries.emit('query-response', {}, hostRollback)
+  assert.isTrue(nestedHost.watcher.isOpen(nestedHost.connection))
+
+  const releaseHost = makeWatcherHarness()
+  for (const name of ['host_before', 'host_after']) {
+    const query = releaseHost.query(`SAVEPOINT ${name}`)
+    releaseHost.queries.emit('query', query)
+    releaseHost.queries.emit('query-response', {}, query)
+  }
+  const releaseAncestor = releaseHost.query('RELEASE SAVEPOINT host_before')
+  releaseHost.queries.emit('query', releaseAncestor)
+  releaseHost.queries.emit('query-response', {}, releaseAncestor)
+  assert.isTrue(releaseHost.watcher.isOpen(releaseHost.connection))
+
+  const emptyStack = makeWatcherHarness()
+  const rollbackMissing = emptyStack.query('ROLLBACK TO absent')
+  emptyStack.queries.emit('query', rollbackMissing)
+  emptyStack.queries.emit('query-response', {}, rollbackMissing)
+  assert.isTrue(emptyStack.watcher.isOpen(emptyStack.connection))
+  const releaseMissing = emptyStack.query('RELEASE absent')
+  emptyStack.queries.emit('query', releaseMissing)
+  emptyStack.queries.emit('query-response', {}, releaseMissing)
+  assert.isTrue(emptyStack.watcher.isOpen(emptyStack.connection))
+})
+
+test('PostgreSQL watcher observes pre-bind pool events and Knex direct savepoint commands', ({
+  assert,
+}) => {
+  const harness = makeWatcherHarness()
+  harness.queries.emit('query', { sql: 'COMMIT;' })
+  const unknownConnection = harness.query('BEGIN')
+  unknownConnection.__knexUid = 'not-acquired'
+  harness.queries.emit('query', unknownConnection)
+  harness.queries.emit('query-response', {}, unknownConnection)
+  harness.pool.emit('release', { __knexUid: 'not-acquired' })
+
+  const directSavepoint = harness.query('SAVEPOINT "trx_2"', false)
+  harness.queries.emit('query', directSavepoint)
+  const directRelease = harness.query('RELEASE SAVEPOINT "trx_2"', false)
+  harness.queries.emit('query', directRelease)
+  assert.isTrue(harness.watcher.isOpen(harness.connection))
+})
+
+test('PostgreSQL watcher handles failed identity probes and driver errors', async ({ assert }) => {
+  for (const code of ['25P01', '25P02']) {
+    const harness = makeWatcherHarness()
+    const trx = {
+      rawQuery: async () => {
+        throw Object.assign(new Error('transaction probe failed'), { code })
+      },
+    } as unknown as TransactionClientContract
+    const unknownBoundary = harness.query('SAVEPOINT probe')
+    harness.queries.emit('query', unknownBoundary)
+    assert.isFalse(await harness.watcher.verifyTransaction(trx, harness.connection))
+    assert.isTrue(harness.watcher.isLost(harness.connection))
+  }
+
+  const failed = makeWatcherHarness('I')
+  const query = failed.query('SELECT failed')
+  failed.queries.emit('query-error', Object.assign(new Error('ended'), { code: '25P01' }), query)
+  assert.isTrue(failed.watcher.isLost(failed.connection))
+  assert.isFalse(failed.watcher.isOpen(failed.connection))
+
+  const otherError = makeWatcherHarness()
+  const statement = otherError.query('SELECT failed')
+  otherError.queries.emit(
+    'query-error',
+    Object.assign(new Error('permission'), { code: '42501' }),
+    statement
+  )
+  assert.isFalse(otherError.watcher.isLost(otherError.connection))
+
+  const ended = makeWatcherHarness('I')
+  const nonTransactionError = ended.query('SELECT failed')
+  ended.queries.emit(
+    'query-error',
+    Object.assign(new Error('ended'), { code: '42501' }),
+    nonTransactionError
+  )
+  assert.isTrue(ended.watcher.isLost(ended.connection))
+
+  const noIdentity = makeWatcherHarness()
+  const emptyTrx = {
+    rawQuery: async () => ({ rows: [] }),
+  } as unknown as TransactionClientContract
+  const unknown = noIdentity.query('SAVEPOINT probe')
+  noIdentity.queries.emit('query', unknown)
+  assert.isFalse(await noIdentity.watcher.verifyTransaction(emptyTrx, noIdentity.connection))
+
+  const unreadableStatus = makeWatcherHarness(() => {
+    throw new Error('status unavailable')
+  })
+  const validTrx = {
+    rawQuery: async () => ({ rows: [{ transaction_id: '44' }] }),
+  } as unknown as TransactionClientContract
+  const savepoint = unreadableStatus.query('SAVEPOINT probe')
+  unreadableStatus.queries.emit('query', savepoint)
+  unreadableStatus.queries.emit('query-response', {}, savepoint)
+  assert.isTrue(
+    await unreadableStatus.watcher.verifyTransaction(validTrx, unreadableStatus.connection)
+  )
+
+  const unexpected = makeWatcherHarness()
+  const badTrx = {
+    rawQuery: async () => {
+      throw Object.assign(new Error('permission denied'), { code: '42501' })
+    },
+  } as unknown as TransactionClientContract
+  const probe = unexpected.query('SAVEPOINT probe')
+  unexpected.queries.emit('query', probe)
+  await assert.rejects(() => unexpected.watcher.verifyTransaction(badTrx, unexpected.connection))
+})

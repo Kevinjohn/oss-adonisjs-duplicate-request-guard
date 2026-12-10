@@ -40,7 +40,7 @@ flowchart TD
     B -->|Client rejected| X["Reject before opening maintenance transaction"]
     B -->|Accepted| C["#withLockedReceipts opens and binds its own Lucid transaction"]
     C --> D["ReceiptSchema.lockAndVerify takes the writer lock and checks receipt indexes"]
-    D --> E["#assertOpenTransaction then delete from main.request_receipts by exact ID, pending state and null result"]
+    D --> E["#assertOpenTransaction then delete from the qualified receipt table by exact ID, pending state and null result"]
     E -->|Row deleted| F["Prepare true"]
     E -->|No eligible row| G["Prepare false"]
     F --> H["#assertOpenTransaction, then Lucid commits"]

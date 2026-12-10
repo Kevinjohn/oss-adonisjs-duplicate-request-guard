@@ -5,6 +5,7 @@ import { PostgresConnectionWatcher } from './postgres_connection_watcher.ts'
 export interface DriverConnection {
   __knexUid: string
   inTransaction?: boolean
+  getTransactionStatus?(): 'I' | 'T' | 'E' | null
 }
 
 export interface KnexQuery {
@@ -171,7 +172,11 @@ export class ConnectionWatcher {
   }
 
   isLost(connection: DriverConnection, postgres = false) {
-    if (postgres) return !this.#postgres.isOpen(connection)
+    if (postgres) return this.#postgres.isLost(connection)
     return this.#states.get(connection)?.kind === 'lost'
+  }
+
+  verifyPostgresTransaction(trx: TransactionClientContract, connection: DriverConnection) {
+    return this.#postgres.verifyTransaction(trx, connection)
   }
 }

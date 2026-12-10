@@ -101,7 +101,7 @@ export type Operation<Payload, Authorization, Result> = OperationCallbacks<
 
 /**
  * The input to `execute` (owns its transaction) or `executeIn` (host transaction).
- * Only better-sqlite3 is supported. The host derives actor and scope from current access,
+ * SQLite uses better-sqlite3 and PostgreSQL uses `pg`. The host derives actor and scope from current access,
  * validates the payload, and chooses the operation namespace; the client supplies the paired
  * identity and optional opaque authorisation. Keep payload and identity stable across retries.
  */
@@ -145,7 +145,7 @@ export interface Outcome<Result> {
 /** Lifecycle states stored in the receipt table. */
 export type ReceiptState = 'pending' | 'completed'
 
-/** Retention boundary for completed receipts in the supported SQLite database. */
+/** Retention boundary for completed receipts in a supported database. */
 export interface PruneOptions {
   /** Delete completed receipts last updated before this instant. */
   olderThan: Date

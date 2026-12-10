@@ -1,7 +1,7 @@
 # Transactions and retries
 
-The guard stores the receipt in the same SQLite transaction as the application write. A completed
-receipt and its work therefore commit or roll back together when using `execute`. For ordinary
+The guard stores the receipt in the same SQLite or PostgreSQL transaction as the application write.
+A completed receipt and its work therefore commit or roll back together when using `execute`. For ordinary
 operation failures, the guard attempts to roll back its savepoint before surfacing the error. Cleanup
 can fail, and the transaction may already be lost, so do not assume every rejected call leaves the
 outer transaction usable. See the [receipt lifecycle transaction notes](../reference/#schema-and-transactions)
@@ -48,10 +48,10 @@ on the same transaction fail fast with `E_CONCURRENT_OPERATION` or
 
 ## Establish connection support at boot
 
-Call `requestDeduplicator.assertSupportedConnection(db.connection())` in a preload for each SQLite
-connection, and again after reopening one. The method verifies `better-sqlite3` and `pool.max: 1`.
-Lost-transaction detection covers connections after their first check. Without the preload check,
-the first deduplicated operation performs it, and an SQLite-ended transaction may not be detected
-until then.
+Call `requestDeduplicator.assertSupportedConnection(db.connection())` in a preload for each
+connection, and again after reopening one. The method verifies `better-sqlite3` and `pool.max: 1`
+for SQLite; PostgreSQL uses ordinary pooling. Transaction loss checks observe the connection after
+the call. For a transaction client, call the check before host queries that may end or replace its
+transaction so those events are observed before the first `executeIn`.
 
 The [API overview](../reference/api-overview.md) links to the method contracts and transaction boundaries.

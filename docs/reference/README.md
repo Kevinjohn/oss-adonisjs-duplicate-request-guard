@@ -1,7 +1,8 @@
 # Receipt lifecycle
 
 The receipt is the durable identity record for one operation attempt. It is not a general audit log.
-The package supports SQLite through `better-sqlite3` only, with `pool.max: 1`.
+The current release supports SQLite through `better-sqlite3` with `pool.max: 1`. The unreleased
+PostgreSQL candidate supports `pg` with PostgreSQL 16 and standard pooling.
 
 ## Receipt identity
 
@@ -36,8 +37,11 @@ fresh reservation succeeds.
 ## Schema and transactions
 
 The migration creates `request_receipts`, with full unique indexes on `(operation, command_id)` and
-`(operation, request_key)`. Each index uses BINARY collation for both key columns. Missing columns,
-indexes or incompatible indexes raise `E_RECEIPT_SCHEMA` before `authorizeAccess`.
+`(operation, request_key)`. SQLite indexes use BINARY collation. PostgreSQL requires durable
+`text` or `varchar` identity columns with deterministic collation, standard btree equality and
+capacity at least as large as `maxIdentityBytes`; identity predicates use the bytewise `C`
+collation. Missing columns, incompatible index semantics, or a PostgreSQL table that is not logged
+raise `E_RECEIPT_SCHEMA` before `authorizeAccess`.
 
 `execute` owns its transaction and rejects a transaction client. `executeIn` requires the caller's
 transaction, saves the operation within a savepoint and returns a provisional outcome. The caller
@@ -47,7 +51,7 @@ and reject a transaction client.
 Use the supplied transaction for callbacks and await each operation before querying that transaction
 again. Concurrent siblings and unawaited nested operations fail fast. Callback/database failures
 surface; savepoint cleanup is attempted and a cleanup failure may be attached as the original error's
-cause. A transaction that SQLite has already ended raises `E_TRANSACTION_LOST` at a live checkpoint.
+cause. A transaction that SQLite or PostgreSQL has ended or replaced raises `E_TRANSACTION_LOST` at a live checkpoint. PostgreSQL tracking also handles savepoint rollback batches and checks the owner transaction identity before authorizing a later operation.
 
 ## Limits and JSON
 
