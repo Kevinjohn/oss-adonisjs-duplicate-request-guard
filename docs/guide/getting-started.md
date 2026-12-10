@@ -1,8 +1,7 @@
 # Getting started
 
-Request Deduplication runs on Node.js 24+, AdonisJS 7 and Lucid 22. The current release supports
-`better-sqlite3` with `pool.max: 1`. The unreleased PostgreSQL candidate supports `pg` with
-PostgreSQL 16 and standard pooling. Other database dialects and multi-connection SQLite pools are
+Request Deduplication runs on Node.js 24+, AdonisJS 7 and Lucid 22. Version 0.11.0 supports
+`better-sqlite3` with `pool.max: 1` and `pg` with PostgreSQL 16 and standard pooling. Other database dialects and multi-connection SQLite pools are
 rejected. The package is a pre-release installed from GitHub releases, not npm.
 
 ## Install and configure
@@ -10,7 +9,7 @@ rejected. The package is a pre-release installed from GitHub releases, not npm.
 Install the release archive and register the Ace configure command:
 
 ```sh
-pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.10.1/kevinjohn-adonisjs-request-deduplication-0.10.1.tgz
+pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.11.0/kevinjohn-adonisjs-request-deduplication-0.11.0.tgz
 node ace configure @kevinjohn/adonisjs-request-deduplication
 ```
 
