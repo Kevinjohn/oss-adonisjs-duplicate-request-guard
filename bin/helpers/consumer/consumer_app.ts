@@ -216,7 +216,6 @@ async function runConsumerDatabase(
       user: environment.DB_USER,
       password: environment.DB_PASSWORD,
       database: environment.DB_DATABASE,
-      ssl: managedPostgresPassword === undefined ? undefined : false,
     })
   }
   let postgresConnected = false

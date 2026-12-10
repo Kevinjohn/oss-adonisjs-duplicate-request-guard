@@ -46,6 +46,10 @@ try {
   else if (externalPostgres) await runProfiles(process.env)
   else {
     phase = 'managed PostgreSQL startup'
+    // The supervisor's pg.Client also reads PG* defaults from this CLI process.
+    for (const name of Object.keys(process.env)) {
+      if (name.startsWith('PG')) delete process.env[name]
+    }
     await withManagedPostgres(makeManagedPostgresOptions(), runProfiles)
   }
 } catch {
