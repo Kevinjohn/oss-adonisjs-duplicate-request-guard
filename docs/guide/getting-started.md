@@ -10,7 +10,7 @@ rejected. The package is a pre-release installed from GitHub releases, not npm.
 Install the release archive and register the Ace configure command:
 
 ```sh
-pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.10.1/kevinjohn-adonisjs-request-deduplication-0.10.1.tgz
+pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.11.0/kevinjohn-adonisjs-request-deduplication-0.11.0.tgz
 node ace configure @kevinjohn/adonisjs-request-deduplication
 ```
 
