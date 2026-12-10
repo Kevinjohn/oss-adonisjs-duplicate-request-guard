@@ -36,8 +36,8 @@ application writes, so failed work leaves no receipt behind and retries run clea
 ## Install
 
 Requires Node.js 24+, AdonisJS 7 and Lucid 22. Use `better-sqlite3` with `pool.max: 1`, or
-`pg` with PostgreSQL 16 and standard pooling. PostgreSQL support is unreleased. The commands
-below install the latest SQLite release. Ace configure requires `@adonisjs/assembler ^8.0.0`
+`pg` with PostgreSQL 16 and standard pooling. The commands below install v0.11.0. Ace configure
+requires `@adonisjs/assembler ^8.0.0`
 as a host dev dependency
 ([0.11.0 release notes](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/tag/v0.11.0)):
 
