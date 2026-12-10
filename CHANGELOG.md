@@ -5,6 +5,9 @@
 ### Added
 
 - Add a local documentation site with generated TypeScript API pages and source Markdown link checks.
+- Support PostgreSQL 16 through Lucid's `pg` client, including pooled duplicate arbitration,
+  catalog-based schema verification, and receipt pruning and recovery. The one-connection
+  pool and file-based writer tracking apply to SQLite.
 
 ## 0.10.1 - 2026-12-07
 

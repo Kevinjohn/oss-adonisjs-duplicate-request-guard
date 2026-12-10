@@ -42,3 +42,42 @@ jobs:
           bash bin/release_consumer_smoke.sh tmp/consumer-package/*.tgz
       - name: Test source and built guard with Account Kit
         run: bash bin/account_kit_integration.sh both
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DB_CLIENT: pg
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_USER: package_test
+      DB_PASSWORD: package_test
+      DB_DATABASE: package_test
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: package_test
+          POSTGRES_PASSWORD: package_test
+          POSTGRES_DB: package_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U package_test -d package_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+      - name: Test packed candidate in a clean PostgreSQL host
+        run: |
+          mkdir -p tmp/consumer-package
+          pnpm pack --pack-destination tmp/consumer-package
+          bash bin/release_consumer_smoke.sh tmp/consumer-package/*.tgz

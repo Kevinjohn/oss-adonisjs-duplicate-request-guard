@@ -59,7 +59,7 @@ test.group('SQLite pool rule', () => {
     assert.equal(calls.access, 0)
   })
 
-  test('refused: a real pg connection config, before connecting', async ({ assert }) => {
+  test('accepts a pooled pg connection config before connecting', async ({ assert }) => {
     const app = new AppFactory().create(new URL('file:///tmp/'), () => {})
     const db = new Database(
       {
@@ -78,16 +78,7 @@ test.group('SQLite pool rule', () => {
     try {
       const client = db.connection()
       assert.equal(client.dialect.name, 'postgres')
-      assert.throws(
-        () => requestDeduplicator.assertSupportedConnection(client),
-        /requires better-sqlite3/
-      )
-      const { operation, calls } = makeNoteOperation()
-      await assert.rejects(
-        () => requestDeduplicator.execute(client, operation, makeOperationInput(1)),
-        RuntimeException
-      )
-      assert.equal(calls.access, 0)
+      assert.doesNotThrow(() => requestDeduplicator.assertSupportedConnection(client))
     } finally {
       await db.manager.closeAll()
     }

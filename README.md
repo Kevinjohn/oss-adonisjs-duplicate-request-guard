@@ -8,13 +8,13 @@
 > Pre-release (`0.10.1`). Package name: `@kevinjohn/adonisjs-request-deduplication`. Installed from
 > GitHub releases; not published to npm.
 
-Transactional request deduplication (idempotency) for AdonisJS 7 and Lucid 22 on SQLite: run a
+Transactional request deduplication (idempotency) for AdonisJS 7 and Lucid 22 on SQLite and PostgreSQL: run a
 mutating request once, and replay the result under the operation's visibility policy when a
 double-click or network retry sends the same request again.
 
 Most idempotency middleware stores keys in Redis or a separate table outside the database
 transaction — which leaves a gap where the write commits but the receipt does not (or vice versa).
-This package reserves and completes each receipt inside the same SQLite transaction as your
+This package reserves and completes each receipt inside the same database transaction as your
 application writes, so failed work leaves no receipt behind and retries run cleanly.
 
 ## Why use it
@@ -35,8 +35,10 @@ application writes, so failed work leaves no receipt behind and retries run clea
 
 ## Install
 
-Requires Node.js 24+, AdonisJS 7, Lucid 22 and a `better-sqlite3` connection configured with
-`pool.max: 1`. Ace configure requires `@adonisjs/assembler ^8.0.0` as a host dev dependency
+Requires Node.js 24+, AdonisJS 7 and Lucid 22. Use `better-sqlite3` with `pool.max: 1`, or
+`pg` with PostgreSQL 16 and standard pooling. PostgreSQL support is unreleased. The commands
+below install the latest SQLite release. Ace configure requires `@adonisjs/assembler ^8.0.0`
+as a host dev dependency
 ([0.10.1 release notes](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/tag/v0.10.1)):
 
 ```sh
@@ -48,9 +50,9 @@ node ace configure @kevinjohn/adonisjs-request-deduplication
 `database/migrations`. If the Lucid connection sets `migrations.paths`, include the publication
 directory there or move the migration into one of those paths. Then run `node ace migration:run`.
 The receipt table must have full unique indexes on `(operation, command_id)` and
-`(operation, request_key)`, with BINARY collation on both columns of each index, as created by
-the published migration. If either is missing or
-incompatible, execution throws `E_RECEIPT_SCHEMA` before calling `authorizeAccess`.
+`(operation, request_key)`. SQLite indexes use BINARY collation; PostgreSQL indexes must use
+deterministic column collations with standard btree equality. If either is missing or incompatible,
+execution throws `E_RECEIPT_SCHEMA` before calling `authorizeAccess`.
 
 For `0.3.1` and earlier under the old package name, see the
 [v0.3.1 README](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/v0.3.1/README.md).
@@ -66,7 +68,7 @@ actor, scope and operation name, so a value there that is not text within the li
 65,536 UTF-8 bytes. The host can pass `ReceiptLimits` as the fourth argument to `execute` or
 `executeIn`. Each override must be a positive safe integer. Use consistent limits across retries.
 
-Identity and payload limits apply before the guard takes SQLite's writer lock. An oversized fresh
+Identity and payload limits apply before the guard accesses the receipt table. An oversized fresh
 result rolls back both the receipt and work. An oversized stored result fails replay before
 `authorizeReplay` and leaves the receipt available for a retry with a sufficient result limit.
 Redacted results must fit the same result limit.
@@ -135,8 +137,22 @@ schema needs no new migration.
 
 ## Contracts
 
-- **`better-sqlite3` only, `pool.max: 1`.** Other dialects or multi-connection SQLite pools throw
+- **SQLite connections.** Use `better-sqlite3` with `pool.max: 1` and one registered Lucid
+  writer per database file. Other SQLite drivers and larger SQLite pools throw
   `RuntimeException` before querying.
+- **PostgreSQL connections.** Use `pg` with `READ COMMITTED` (the PostgreSQL default). Unique
+  receipt indexes arbitrate concurrent requests across pooled connections. The guard checks the
+  durable, qualified receipt table in the first non-temporary schema on the search path that
+  contains it. Identity columns must be deterministic `text` or `varchar` with standard btree
+  equality and enough capacity for the configured byte limit. Index keys use their columns'
+  collations. The supplied migration uses bytewise `C`. PostgreSQL text and index size limits also
+  apply when raising identity limits. The guard rejects U+0000 in the command ID, request key and
+  scope ID before authorization. It JSON-escapes operation names and actor IDs in the namespace.
+- **PostgreSQL receipt migrations.** Pause guarded traffic and receipt maintenance and drain open
+  transactions before changing the receipt table, its inheritance or partitions, its schema name,
+  or which receipt table the search path resolves. Resume after migration. PostgreSQL allows
+  some of these DDL operations during ordinary writes, so the guard requires stable receipt
+  storage while requests and maintenance run.
 - **Frozen payload.** The guard takes a canonical JSON snapshot at dispatch. The hash and all
   callbacks use that snapshot, including its nested objects and arrays.
 - **Database-only callbacks.** Authorisation callbacks and `work` may run again if the host
@@ -144,7 +160,7 @@ schema needs no new migration.
   write an outbox row in `trx` and let a separate process deliver it.
 - **Sequence work on the transaction.** Pass the active `trx` to `executeIn(trx, ...)` and await
   it before issuing any other query on that transaction. Input snapshot, transaction binding,
-  writer lock and schema checks, or opening the savepoint can fail before the access callback.
+  schema checks, or opening the savepoint can fail before the access callback.
   Host queries issued after the savepoint opens and before it is released participate in that
   savepoint. If the operation fails, the guard attempts savepoint cleanup, which can itself fail.
   Concurrent siblings on one transaction or its nested clients (`trx.transaction()`) fail fast with
@@ -159,15 +175,17 @@ schema needs no new migration.
   refuse a transaction client, including the one `db.connection()` returns under Lucid's global
   test transaction. In such a test, call `executeIn` inside the test's transaction, or isolate with
   `truncate()` or `migrate()`.
-- **Check connections at boot.** Lost-transaction detection (`E_TRANSACTION_LOST`) covers what
-  happens on a connection after its first check. Call
+- **Check connections at boot.** Lost-transaction detection (`E_TRANSACTION_LOST`) observes what
+  happens on a connection after its first check and validates the PostgreSQL transaction identity
+  before authorization. Call
   `requestDeduplicator.assertSupportedConnection(db.connection())` in a preload for each
   connection, and again after reopening one. Otherwise the check runs at the first deduplicated
-  call, and a transaction SQLite ended before then is not seen.
+  call.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
   once clients will no longer retry. Pruning applies to completed receipts. It deletes in batches
   of up to 1,000 receipts, each in its own transaction, and pauses between batches so other
-  writers are not locked out. If a batch fails, earlier batches stay deleted; run it again.
+  writers can proceed. PostgreSQL reports `E_RECEIPT_SCHEMA` when consecutive batches delete
+  nothing and eligible receipts remain. If a batch fails, earlier batches stay deleted.
 
 ### Recover an orphaned pending receipt
 
@@ -181,16 +199,18 @@ outbox deliveries. Keep the receipt if running the operation again could duplica
 Once you have confirmed it is safe to permit a fresh execution, use the stored
 `request_receipts.id` (the row UUID) with
 `requestDeduplicator.recoverPendingReceipt(db.connection(), confirmedOrphanId)`.
-The method owns its transaction, takes the SQLite writer lock and returns `true` if it deletes the
-pending row. It returns `false` if the row is absent or has since completed. The next matching
-request can run the operation again.
+The method owns its transaction and returns `true` if it deletes one pending row with a SQL
+`NULL` result. It returns `false` if no eligible row is deleted. If multiple eligible rows
+share the ID, it rolls back the deletions and raises `E_RECEIPT_SCHEMA`. After a successful
+recovery, the next matching request can run the operation again.
 
 ## Errors
 
 Import `errors` (or named constructors) from `@kevinjohn/adonisjs-request-deduplication`:
 `E_DUPLICATE_REQUEST_CONFLICT` (409), `E_DUPLICATE_REQUEST_IN_PROGRESS` (409 for a matching
-unfinished receipt, such as re-entry from an operation callback),
-`E_INVALID_COMMAND_VALUE` (400), `E_CONCURRENT_OPERATION`, `E_UNAWAITED_NESTED_OPERATION`,
+unfinished receipt, such as re-entry from an operation callback), `E_RECEIPT_RETRY` (409 when
+PostgreSQL cannot settle a reservation after a competing receipt changes; retry with the same
+identity), `E_INVALID_COMMAND_VALUE` (400), `E_CONCURRENT_OPERATION`, `E_UNAWAITED_NESTED_OPERATION`,
 `E_INVALID_COMMAND_RESULT`, `E_RECEIPT_NOT_PENDING`, `E_RECEIPT_SCHEMA`, `E_TRANSACTION_LOST` (500).
 The `errors` namespace also includes `E_RECEIPT_CORRUPT` (500) when a matching stored receipt
 has an unknown lifecycle state and `E_INVALID_OPERATION_FRAME_TRANSITION` (500) for an internal

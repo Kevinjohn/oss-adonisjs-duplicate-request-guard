@@ -1,25 +1,33 @@
 import type { QueryClientContract, TransactionClientContract } from '@adonisjs/lucid/types/database'
+import { PostgresConnectionWatcher } from './postgres_connection_watcher.ts'
 
-/** The driver connection a transaction is bound to: better-sqlite3's Database. */
+/** The driver connection a transaction is bound to: a better-sqlite3 Database or PostgreSQL Client. */
 export interface DriverConnection {
+  __knexUid: string
   inTransaction?: boolean
+  connection?: {
+    on(event: 'commandComplete', listener: (message: { text: string }) => void): void
+  }
+  getTransactionStatus?(): 'I' | 'T' | 'E' | null
 }
 
-interface KnexQuery {
+export interface KnexQuery {
+  __knexUid: string
   sql: string
+  method?: string
   __knexTxId?: string
   queryContext?: unknown
 }
 
 /** The knex client behind a Lucid connection: its pool and its query events. */
-interface KnexClient {
+export interface KnexClient {
   pool: {
     on(event: 'acquireSuccess', listener: (id: unknown, connection: DriverConnection) => void): void
     on(event: 'release', listener: (connection: DriverConnection) => void): void
   }
   on(event: 'query', listener: (query: KnexQuery) => void): void
   on(event: 'query-error', listener: (error: unknown, query: KnexQuery) => void): void
-  on(event: 'query-response', listener: () => void): void
+  on(event: 'query-response', listener: (response: unknown, query: KnexQuery) => void): void
 }
 
 type OwnerCompletion = 'commit' | 'rollback' | 'none'
@@ -58,17 +66,26 @@ function ownerCompletion(query: KnexQuery): OwnerCompletion {
   return 'none'
 }
 
-/** Watches the SQLite transaction for unexpected endings until the pool gives it a new owner. */
+/** Observes transaction endings until the pool reassigns the connection. */
 export class ConnectionWatcher {
+  #postgres = new PostgresConnectionWatcher()
   #watchesByKnexClient = new WeakMap<KnexClient, Watch>()
   #states = new WeakMap<DriverConnection, ConnectionState>()
 
   /**
-   * Arm at boot or on first deduplicated use. Observes only what happens after this call, per knex
+   * Arm at boot or on first deduplicated use. Observes only what happens after this call, per Knex
    * client: arm again after the connection is reopened.
    */
   watch(client: QueryClientContract | TransactionClientContract) {
     const knexClient = requireKnexClient(client)
+    if (client.dialect.name === 'postgres') {
+      this.#postgres.watch(knexClient)
+      return
+    }
+    return this.#watchSqlite(knexClient)
+  }
+
+  #watchSqlite(knexClient: KnexClient) {
     const existing = this.#watchesByKnexClient.get(knexClient)
     if (existing) return existing
     const watch: Watch = {}
@@ -136,13 +153,19 @@ export class ConnectionWatcher {
 
   trackBoundConnection(trx: TransactionClientContract, connection: DriverConnection) {
     // The watcher may be armed after the pool handed this connection out.
-    this.watch(trx).connection = connection
+    const knexClient = requireKnexClient(trx)
+    if (trx.dialect.name === 'postgres') {
+      this.#postgres.bind(knexClient, connection)
+      return
+    }
+    this.#watchSqlite(knexClient).connection = connection
     if (connection.inTransaction === true) this.#observeOpenTransaction(connection, 'none')
     else this.#states.set(connection, { kind: 'lost' })
   }
 
-  /** The bound transaction still owns an open SQLite transaction and has not started ending it. */
-  isTransactionOpen(connection: DriverConnection) {
+  /** The bound client still owns the open transaction. */
+  isTransactionOpen(connection: DriverConnection, postgres = false) {
+    if (postgres) return this.#postgres.isOpen(connection)
     const state = this.#states.get(connection)
     return (
       state?.kind === 'in_transaction' &&
@@ -151,7 +174,20 @@ export class ConnectionWatcher {
     )
   }
 
-  isLost(connection: DriverConnection) {
+  isLost(connection: DriverConnection, postgres = false) {
+    if (postgres) return this.#postgres.isLost(connection)
     return this.#states.get(connection)?.kind === 'lost'
+  }
+
+  isFailedPostgresTransaction(connection: DriverConnection) {
+    return this.#postgres.isFailedTransaction(connection)
+  }
+
+  isKnownFailedPostgresTransaction(connection: DriverConnection) {
+    return this.#postgres.isKnownFailedTransaction(connection)
+  }
+
+  verifyPostgresTransaction(trx: TransactionClientContract, connection: DriverConnection) {
+    return this.#postgres.verifyTransaction(trx, connection)
   }
 }

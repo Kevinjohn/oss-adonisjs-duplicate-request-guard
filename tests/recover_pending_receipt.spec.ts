@@ -80,6 +80,38 @@ test.group('recoverPendingReceipt', () => {
     assert.equal(await countRows(client, 'notes'), 2)
   })
 
+  test('rolls back ambiguous IDs in a compatible SQLite receipt table without a primary key', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    await client.rawQuery(
+      'CREATE TABLE replacement_receipts AS SELECT * FROM request_receipts WHERE 0'
+    )
+    await client.rawQuery('DROP TABLE request_receipts')
+    await client.rawQuery('ALTER TABLE replacement_receipts RENAME TO request_receipts')
+    await client.rawQuery(
+      'CREATE UNIQUE INDEX receipt_command ON request_receipts (operation COLLATE BINARY, command_id COLLATE BINARY)'
+    )
+    await client.rawQuery(
+      'CREATE UNIQUE INDEX receipt_key ON request_receipts (operation COLLATE BINARY, request_key COLLATE BINARY)'
+    )
+    await client.rawQuery(`
+      INSERT INTO request_receipts
+        (id, scope_id, command_id, operation, request_key, payload_hash, state, result, created_at, updated_at)
+      VALUES
+        ('duplicate', 'scope', 'first', 'operation', 'key-1', 'hash', 'pending', NULL, '2000-01-01', '2000-01-01'),
+        ('duplicate', 'scope', 'second', 'operation', 'key-2', 'hash', 'pending', NULL, '2000-01-01', '2000-01-01')
+    `)
+    await assert.rejects(
+      () => requestDeduplicator.recoverPendingReceipt(client, 'duplicate'),
+      /Multiple eligible pending receipts share the recovery ID/
+    )
+    assert.equal(await countRows(client, RECEIPTS_TABLE), 2)
+    await client.from(RECEIPTS_TABLE).where('command_id', 'second').delete()
+    assert.isTrue(await requestDeduplicator.recoverPendingReceipt(client, 'duplicate'))
+    assert.equal(await countRows(client, RECEIPTS_TABLE), 0)
+  })
+
   test('waits for the pooled operation and leaves its completed receipt replayable', async ({
     assert,
   }) => {

@@ -7,7 +7,7 @@ import { test } from '@japa/runner'
 const workflowPath = new URL('../../.github/workflows/release.yml', import.meta.url)
 const commit = 'a'.repeat(40)
 const repo = 'owner/package'
-const requiredJobs = ['checks']
+const requiredJobs = ['checks', 'postgres']
 
 // Validate the arguments as well as the order of calls. The fixture never reaches GitHub.
 const ghStub = String.raw`#!/bin/bash
@@ -42,6 +42,7 @@ const scenarios = [
   ['cancelled run', 'list\nwatch\n', 2, ''],
   ['jobs API error', 'list\nwatch\njobs\n', 1, 'Required checks.yml jobs'],
   ['missing required job', 'list\nwatch\njobs\n', 1, 'Required checks.yml jobs'],
+  ['missing PostgreSQL job', 'list\nwatch\njobs\n', 1, 'Required checks.yml jobs'],
   ['skipped required job', 'list\nwatch\njobs\n', 1, 'Required checks.yml jobs'],
   ['failed required job', 'list\nwatch\njobs\n', 1, 'Required checks.yml jobs'],
 ] as const
@@ -74,7 +75,8 @@ for (const [scenario, expectedCalls, status, message] of scenarios) {
           ]
     const jobs = requiredJobs.map((name) => ({ name, status: 'completed', conclusion: 'success' }))
     if (scenario === 'missing required job') jobs.splice(0, 1)
-    if (scenario === 'skipped required job') jobs[0].conclusion = 'skipped'
+    if (scenario === 'missing PostgreSQL job') jobs.splice(1, 1)
+    if (scenario === 'skipped required job') jobs[1].conclusion = 'skipped'
     if (scenario === 'failed required job') jobs[0].conclusion = 'failure'
     const result = spawnSync('bash', ['-s'], {
       input: gate.replace(/^ {10}/gm, ''),

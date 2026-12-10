@@ -4,7 +4,10 @@ import { realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import type { QueryClientContract, TransactionClientContract } from '@adonisjs/lucid/types/database'
-import type { DatabaseQueryBuilderContract } from '@adonisjs/lucid/types/querybuilder'
+import type {
+  ChainableContract,
+  DatabaseQueryBuilderContract,
+} from '@adonisjs/lucid/types/querybuilder'
 import { parseFrozenJson, serializeCanonicalJson } from './canonical_json.ts'
 import {
   ConnectionWatcher,
@@ -20,11 +23,17 @@ import {
   E_RECEIPT_CORRUPT,
   E_RECEIPT_NOT_PENDING,
   E_RECEIPT_SCHEMA,
+  E_RECEIPT_RETRY,
   E_UNAWAITED_NESTED_OPERATION,
   E_TRANSACTION_LOST,
 } from './errors.ts'
 import { internalHooks } from './internal_hooks.ts'
 import { OperationFrameTracker, type Frame } from './operation_frame_tracker.ts'
+import {
+  assertPostgresReceiptTable,
+  resolvePostgresReceiptTable,
+  isPostgresIdentityConflict,
+} from './postgres_receipt_schema.ts'
 import {
   QUALIFIED_RECEIPTS_TABLE,
   ReceiptSchema,
@@ -45,8 +54,7 @@ export { internalHooks, writerTracker }
 
 export { RECEIPTS_TABLE } from './receipt_schema.ts'
 
-/** The only dialect the package is tested on. Others are refused. */
-const SUPPORTED_DIALECT = 'better-sqlite3'
+const SQLITE_DIALECT = 'better-sqlite3'
 
 /** Receipts deleted per pruning transaction, so one statement never holds the writer lock for long. */
 const PRUNE_BATCH_SIZE = 1000
@@ -101,6 +109,18 @@ function assertIdentity(maxBytes: number, ...identity: unknown[]) {
     )
   }
   for (const value of identity) assertIdentitySize(value, maxBytes)
+}
+
+/** PostgreSQL's text protocol rejects U+0000 before a value can reach the receipt table. */
+function assertPostgresIdentity(commandId: string, requestKey: string, scopeId: string) {
+  if (commandId.includes('\0') || requestKey.includes('\0')) {
+    throw new E_INVALID_COMMAND_VALUE('Command identity fields cannot contain U+0000 on PostgreSQL')
+  }
+  if (scopeId.includes('\0')) {
+    throw new InvalidArgumentsException(
+      'Request deduplication scopeId cannot contain U+0000 on PostgreSQL'
+    )
+  }
 }
 
 /** Whether a stored identity field is text within the limit, checked before allocating its JSON. */
@@ -162,6 +182,24 @@ function resolveDatabasePath(filename: string) {
   }
 }
 
+function isPostgres(client: QueryClientContract | TransactionClientContract) {
+  return client.dialect.name === 'postgres'
+}
+
+/** PostgreSQL table names are already quoted, including any dots or quotes in the schema name. */
+function receiptTableReference(trx: TransactionClientContract, table: string) {
+  // Lucid accepts raw table references at runtime but omits them from the from() signature.
+  return isPostgres(trx) ? (trx.raw(table) as unknown as ChainableContract) : table
+}
+
+function identityCollation(trx: TransactionClientContract) {
+  return isPostgres(trx) ? '' : ' COLLATE BINARY'
+}
+
+function postgresExactText(column: 'id' | 'state') {
+  return `${column}::text COLLATE pg_catalog."C"`
+}
+
 /** The receipt to complete and the serialised result to store in it. */
 interface CompleteReceiptInput {
   namespace: string
@@ -175,16 +213,21 @@ interface CompleteReceiptInput {
  */
 export async function completeReceipt(
   trx: TransactionClientContract,
-  { namespace, commandId, serialized }: CompleteReceiptInput
+  { namespace, commandId, serialized }: CompleteReceiptInput,
+  table = QUALIFIED_RECEIPTS_TABLE
 ) {
+  const receipt = trx
+    .from(receiptTableReference(trx, table))
+    .whereRaw(`operation${identityCollation(trx)} = ?`, [namespace])
+    .whereRaw(`command_id${identityCollation(trx)} = ?`, [commandId])
+  if (isPostgres(trx)) void receipt.whereRaw(`${postgresExactText('state')} = 'pending'`)
+  else void receipt.where('state', 'pending')
   const updatedRowCount = Number(
-    await trx
-      .from(QUALIFIED_RECEIPTS_TABLE)
-      // Use the same binary equality as the unique receipt indexes.
-      .whereRaw('operation COLLATE BINARY = ?', [namespace])
-      .whereRaw('command_id COLLATE BINARY = ?', [commandId])
-      .where('state', 'pending')
-      .update({ state: 'completed', result: serialized, updated_at: new Date().toISOString() })
+    await receipt.update({
+      state: 'completed',
+      result: serialized,
+      updated_at: new Date().toISOString(),
+    })
   )
   if (updatedRowCount !== 1) {
     debug('%j', { code: 'E_RECEIPT_NOT_PENDING', updatedRowCount: Math.min(updatedRowCount, 2) })
@@ -233,6 +276,7 @@ async function abortChildren(frames: OperationFrameTracker, frame: Frame) {
 interface AdmittedInput<Payload, Result> extends ExecuteInput<Payload> {
   namespace: string
   payloadHash: string
+  maxIdentityBytes: number
   maxResultBytes: number
   authorizeReplay: Operation<Payload, undefined, Result>['authorizeReplay']
 }
@@ -240,7 +284,8 @@ interface AdmittedInput<Payload, Result> extends ExecuteInput<Payload> {
 function snapshotInput<Payload, Authorization, Result>(
   input: ExecuteInput<Payload>,
   operation: Operation<Payload, Authorization, Result>,
-  options: ReceiptLimits
+  options: ReceiptLimits,
+  postgres: boolean
 ): AdmittedInput<Payload, Result> {
   const { name: operationName, authorizeReplay, replayVisibility } = operation
   if (
@@ -259,6 +304,9 @@ function snapshotInput<Payload, Authorization, Result>(
   assertIdentity(maxIdentityBytes, commandId, requestKey)
   assertHostIdentity(actorId, maxIdentityBytes, 'actorId')
   assertHostIdentity(scopeId, maxIdentityBytes, 'scopeId')
+  if (postgres) {
+    assertPostgresIdentity(commandId as string, requestKey as string, scopeId)
+  }
   assertHostIdentity(operationName, maxIdentityBytes, 'operation name')
   // A JSON tuple cannot be confused across the operation/actor boundary.
   const namespace = JSON.stringify([operationName, actorId])
@@ -276,6 +324,7 @@ function snapshotInput<Payload, Authorization, Result>(
     requestIdentity: Object.freeze({ commandId, requestKey }),
     namespace,
     payloadHash,
+    maxIdentityBytes,
     maxResultBytes,
     authorizeReplay,
     // Authorization stays opaque and lazy until a fresh receipt is reserved.
@@ -288,7 +337,7 @@ function snapshotInput<Payload, Authorization, Result>(
 /** The operation outcome and its verified schema cookie, available to the transaction owner. */
 interface TransactionRunResult<Result> {
   outcome: Outcome<Result>
-  verifiedSchema: VerifiedReceiptSchema
+  verifiedSchema?: VerifiedReceiptSchema
 }
 
 /** An operation to run on a transaction, with its input admitted once the transaction is claimed. */
@@ -321,14 +370,15 @@ function attachCause(error: unknown, cause: unknown) {
   }
 }
 
-/** Knex prefixes this SQLite error with the exact RELEASE statement it attempted. */
+/** PostgreSQL reports SQLSTATE 3B001; SQLite identifies the failed RELEASE in its message. */
 function isMissingSavepoint(error: unknown, savepoint: string) {
   try {
     return (
       error instanceof Error &&
       'code' in error &&
-      error.code === 'SQLITE_ERROR' &&
-      error.message === `RELEASE SAVEPOINT ${savepoint} - no such savepoint: ${savepoint}`
+      (error.code === '3B001' ||
+        (error.code === 'SQLITE_ERROR' &&
+          error.message === `RELEASE SAVEPOINT ${savepoint} - no such savepoint: ${savepoint}`))
     )
   } catch {
     // Unreadable error properties leave the savepoint status unknown.
@@ -343,6 +393,8 @@ interface ReservationInput<Payload, Authorization, Result> extends ClaimedRunInp
   Result
 > {
   context: OperationContext<Payload>
+  table: string
+  postgresRelationId?: string
 }
 
 /**
@@ -361,19 +413,36 @@ class RequestDeduplicator {
   #frames = new OperationFrameTracker()
   #schema = new ReceiptSchema()
 
-  /** Binds a Lucid owner to its live SQLite transaction without marking a successor's lease. */
+  /** Binds a Lucid owner to its live transaction without marking a successor's lease. */
   async #bindOpenTransaction(trx: TransactionClientContract) {
     // A completed transaction may share the connection with a waiting owner by now.
     if (trx.isCompleted) throw new E_TRANSACTION_LOST()
     const connection = await acquireBoundDriverConnection(trx)
     if (trx.isCompleted) throw new E_TRANSACTION_LOST()
     this.#connections.trackBoundConnection(trx, connection)
-    if (this.#connections.isLost(connection)) throw new E_TRANSACTION_LOST()
+    if (isPostgres(trx) && !(await this.#connections.verifyPostgresTransaction(trx, connection))) {
+      await this.#probeKnownFailedPostgresTransaction(trx, connection)
+      throw new E_TRANSACTION_LOST()
+    }
+    if (this.#connections.isLost(connection, isPostgres(trx))) throw new E_TRANSACTION_LOST()
     return connection
   }
 
+  /**
+   * Let PostgreSQL report its native 25P02 for a known failed original owner. If a driver or mock
+   * unexpectedly accepts the read, fail closed before any operation callback or write can run.
+   */
+  async #probeKnownFailedPostgresTransaction(
+    trx: TransactionClientContract,
+    connection: DriverConnection
+  ) {
+    if (!this.#connections.isKnownFailedPostgresTransaction(connection)) return
+    await trx.rawQuery('SELECT 1')
+    throw new E_TRANSACTION_LOST()
+  }
+
   #assertOpenTransaction(trx: TransactionClientContract, connection: DriverConnection) {
-    if (trx.isCompleted || !this.#connections.isTransactionOpen(connection)) {
+    if (trx.isCompleted || !this.#connections.isTransactionOpen(connection, isPostgres(trx))) {
       throw new E_TRANSACTION_LOST()
     }
   }
@@ -381,11 +450,25 @@ class RequestDeduplicator {
   /**
    * Checked before each of the operation's own statements and before each authorisation callback and `work`: an
    * aborted operation stops at its next checkpoint and rolls back, and so does every operation on a
-   * connection whose transaction SQLite already ended. User code already running can still
+   * connection whose transaction already ended. User code already running can still
    * write, but its parent waits for it, so those writes stay inside the parent's open savepoint.
    */
-  #assertLive(frame: Frame) {
-    if (frame.connection) this.#assertOpenTransaction(frame.trx, frame.connection)
+  async #assertLive(frame: Frame) {
+    if (frame.connection && isPostgres(frame.trx)) {
+      const { connection, trx } = frame
+      if (trx.isCompleted || this.#connections.isLost(connection, true)) {
+        throw new E_TRANSACTION_LOST()
+      }
+      await this.#probeKnownFailedPostgresTransaction(trx, connection)
+      if (
+        !this.#connections.isTransactionOpen(connection, true) &&
+        !(await this.#connections.verifyPostgresTransaction(trx, connection))
+      ) {
+        throw new E_TRANSACTION_LOST()
+      }
+    } else if (frame.connection) {
+      this.#assertOpenTransaction(frame.trx, frame.connection)
+    }
     if (frame.phase.kind === 'aborted') throw new E_UNAWAITED_NESTED_OPERATION()
   }
 
@@ -393,8 +476,8 @@ class RequestDeduplicator {
    * Checked before RELEASE: an operation whose nested operation is still open fails instead, and its
    * rollback takes the nested operation's work too.
    */
-  #assertSettled(frame: Frame) {
-    this.#assertLive(frame)
+  async #assertSettled(frame: Frame) {
+    await this.#assertLive(frame)
     if (!this.#frames.isInnermost(frame)) throw new E_UNAWAITED_NESTED_OPERATION()
   }
 
@@ -406,8 +489,25 @@ class RequestDeduplicator {
    */
   async #rollBack(frame: Frame, savepoint: string, error: unknown) {
     try {
+      if (isPostgres(frame.trx)) {
+        const connection = frame.connection!
+        const failedScope = this.#connections.isFailedPostgresTransaction(connection)
+        if (
+          failedScope
+            ? !this.#connections.isKnownFailedPostgresTransaction(connection)
+            : !(await this.#connections.verifyPostgresTransaction(frame.trx, connection))
+        ) {
+          return
+        }
+      }
       await frame.trx.rawQuery(`ROLLBACK TO SAVEPOINT ${savepoint}`)
       this.#frames.advance(frame, 'confirmRollback')
+      if (
+        isPostgres(frame.trx) &&
+        !(await this.#connections.verifyPostgresTransaction(frame.trx, frame.connection!))
+      ) {
+        return
+      }
       await frame.trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
     } catch (cleanup) {
       attachCause(error, cleanup)
@@ -438,7 +538,7 @@ class RequestDeduplicator {
             operation,
             input: admitted,
           })
-          this.#assertLive(frame)
+          await this.#assertLive(frame)
           return result
         } catch (error) {
           // An enclosing operation may abort this one before it publishes its outcome.
@@ -465,12 +565,13 @@ class RequestDeduplicator {
     operation,
     input,
   }: ClaimedRunInput<Payload, Authorization, Result>): Promise<TransactionRunResult<Result>> {
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     this.#frames.advance(frame, 'bind')
     const connection = (frame.connection = await this.#bindOpenTransaction(trx))
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     // A deferred transaction that reads before taking the writer lock can fail with SQLITE_BUSY_SNAPSHOT.
-    const verifiedSchema = await this.#schema.lockAndVerify(trx, connection)
+    const postgres = isPostgres(trx)
+    const verifiedSchema = postgres ? undefined : await this.#schema.lockAndVerify(trx, connection)
     const context: OperationContext<Payload> = Object.freeze({
       actorId: input.actorId,
       scopeId: input.scopeId,
@@ -481,18 +582,36 @@ class RequestDeduplicator {
     // A raw savepoint, not a knex child transaction: knex starts a child of `trx` only after its
     // previous child settles, so a nested executeIn or `trx.transaction()` in `work` would hang.
     const savepoint = `drg_${randomUUID().replaceAll('-', '')}`
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     await trx.rawQuery(`SAVEPOINT ${savepoint}`)
     this.#frames.advance(frame, 'openSavepoint')
     try {
-      this.#assertLive(frame)
+      await this.#assertLive(frame)
+      // PostgreSQL schema errors can abort a statement, so verify inside the operation savepoint.
+      const postgresTable = postgres
+        ? await resolvePostgresReceiptTable(trx, input.maxIdentityBytes)
+        : undefined
+      const table = postgresTable?.table ?? QUALIFIED_RECEIPTS_TABLE
+      await this.#assertLive(frame)
       await operation.authorizeAccess(context)
-      const outcome = await this.#reserveAndRun({ trx, frame, operation, input, context })
-      this.#assertSettled(frame)
+      if (postgresTable) {
+        await this.#assertLive(frame)
+        await assertPostgresReceiptTable(trx, postgresTable.schema, postgresTable.relationId)
+      }
+      const outcome = await this.#reserveAndRun({
+        trx,
+        frame,
+        operation,
+        input,
+        context,
+        table,
+        postgresRelationId: postgresTable?.relationId,
+      })
+      await this.#assertSettled(frame)
       this.#frames.advance(frame, 'releaseSavepoint')
       await trx.rawQuery(`RELEASE SAVEPOINT ${savepoint}`)
       this.#frames.advance(frame, 'confirmRelease')
-      this.#assertLive(frame)
+      await this.#assertLive(frame)
       return { outcome, verifiedSchema }
     } catch (error) {
       // Before any await: from here on a new child would not be waited for, so claim() refuses it.
@@ -500,16 +619,19 @@ class RequestDeduplicator {
       // Nested operations settle first: the rollback below then takes everything they wrote.
       const [firstChildError] = await abortChildren(this.#frames, frame)
       if (firstChildError !== undefined) attachCause(error, firstChildError)
-      // Unless SQLite confirms absence, a rejected RELEASE can leave the savepoint open.
+      // A rejected RELEASE can leave the savepoint open, including in an aborted PostgreSQL transaction.
       if (
         unwind === 'unwinding_open' ||
         (unwind === 'unwinding_release_failed' &&
           !trx.isCompleted &&
           connection.inTransaction !== false &&
-          !this.#connections.isLost(connection) &&
+          !this.#connections.isLost(connection, postgres) &&
           !isMissingSavepoint(error, savepoint))
       ) {
-        await this.#rollBack(frame, savepoint, error)
+        // The host can replace an ended PostgreSQL transaction on the same connection.
+        if (!postgres || !this.#connections.isLost(connection, postgres)) {
+          await this.#rollBack(frame, savepoint, error)
+        }
       }
       throw error
     }
@@ -521,33 +643,36 @@ class RequestDeduplicator {
     operation,
     input,
     context,
+    table,
+    postgresRelationId,
   }: ReservationInput<Payload, Authorization, Result>): Promise<Outcome<Result>> {
     const { namespace, payloadHash, maxResultBytes } = input
     const writtenAt = new Date().toISOString()
-    this.#assertLive(frame)
-    // The unique indexes on (operation, command_id) and (operation, request_key) arbitrate;
-    // RETURNING yields a row only when this insert won.
-    const insertedReceipts = (await trx.rawQuery(
-      `INSERT INTO ${QUALIFIED_RECEIPTS_TABLE}
+    await this.#assertLive(frame)
+    const insert = `INSERT INTO ${table}
          (id, scope_id, command_id, operation, request_key, payload_hash, state, result, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)
-       ON CONFLICT DO NOTHING RETURNING id`,
-      [
-        randomUUID(),
-        input.scopeId,
-        input.requestIdentity.commandId,
-        namespace,
-        input.requestIdentity.requestKey,
-        payloadHash,
-        writtenAt,
-        writtenAt,
-      ]
-    )) as unknown[]
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)`
+    const bindings = [
+      randomUUID(),
+      input.scopeId,
+      input.requestIdentity.commandId,
+      namespace,
+      input.requestIdentity.requestKey,
+      payloadHash,
+      writtenAt,
+      writtenAt,
+    ]
+    // The unique indexes on (operation, command_id) and (operation, request_key) arbitrate.
+    const insertResult = (await trx.rawQuery(
+      `${insert} ON CONFLICT DO NOTHING RETURNING id`,
+      bindings
+    )) as unknown[] | { rows: unknown[] }
+    const insertedReceipts = Array.isArray(insertResult) ? insertResult : insertResult.rows
 
     if (insertedReceipts.length === 0) {
-      this.#assertLive(frame)
+      await this.#assertLive(frame)
       const matchingReceipts = await trx
-        .from(QUALIFIED_RECEIPTS_TABLE)
+        .from(receiptTableReference(trx, table))
         .select(
           'command_id',
           'request_key',
@@ -555,84 +680,110 @@ class RequestDeduplicator {
           'state',
           // SQLite TEXT may be UTF-16, so prefilter at twice the UTF-8 limit, then check exact bytes in JS.
           trx.raw(
-            `CASE WHEN typeof(result) = 'text' AND length(CAST(result AS BLOB)) <= ?
-              THEN result END AS result`,
-            [2 * maxResultBytes]
+            isPostgres(trx)
+              ? `CASE WHEN octet_length(pg_catalog.convert_to(result, 'UTF8')) <= ?::bigint THEN result END AS result`
+              : `CASE WHEN typeof(result) = 'text' AND length(CAST(result AS BLOB)) <= ?
+                  THEN result END AS result`,
+            [isPostgres(trx) ? maxResultBytes : 2 * maxResultBytes]
           )
         )
-        .whereRaw('operation COLLATE BINARY = ?', [namespace])
-        .whereRaw('(command_id COLLATE BINARY = ? OR request_key COLLATE BINARY = ?)', [
-          input.requestIdentity.commandId,
-          input.requestIdentity.requestKey,
-        ])
-      // The insert lost to a unique index, yet no row in this namespace matches: the table still
-      // has a unique index from an older stub (command_id across every actor).
-      if (matchingReceipts.length === 0) throw new E_RECEIPT_SCHEMA()
-      // Two matching rows always differ in command_id or request_key.
-      const row = matchingReceipts[0]
-      if (
-        row.command_id !== input.requestIdentity.commandId ||
-        row.request_key !== input.requestIdentity.requestKey ||
-        row.payload_hash !== payloadHash
-      ) {
-        throw new E_DUPLICATE_REQUEST_CONFLICT()
-      }
-      if (readReceiptState(row.state) === 'pending') throw new E_DUPLICATE_REQUEST_IN_PROGRESS()
-      this.#assertLive(frame)
-      let result = parseStoredResult<Result>(row.result, maxResultBytes)
-      // Only an explicit redaction can replace the original result.
-      const redaction = await input.authorizeReplay?.call(
-        operation,
-        context,
-        JSON.parse(row.result) as Result,
-        input.requestIdentity
-      )
-      this.#assertLive(frame)
-      if (redaction !== undefined) {
-        if (typeof redaction !== 'object' || redaction === null || redaction.action !== 'redact') {
-          throw new InvalidArgumentsException(
-            'authorizeReplay must return a redaction or undefined'
-          )
+        .whereRaw(`operation${identityCollation(trx)} = ?`, [namespace])
+        .whereRaw(
+          `(command_id${identityCollation(trx)} = ? OR request_key${identityCollation(trx)} = ?)`,
+          [input.requestIdentity.commandId, input.requestIdentity.requestKey]
+        )
+      if (matchingReceipts.length === 0) {
+        if (!postgresRelationId) throw new E_RECEIPT_SCHEMA()
+        // Prune may have committed between the losing insert and this lookup. A plain insert
+        // re-arbitrates and lets PostgreSQL identify the conflicting index if the retry loses.
+        const arbitration = `drg_${randomUUID().replaceAll('-', '')}`
+        await trx.rawQuery(`SAVEPOINT ${arbitration}`)
+        try {
+          const retried = (await trx.rawQuery(`${insert} RETURNING id`, bindings)) as {
+            rows: unknown[]
+          }
+          if (retried.rows.length !== 1) throw new E_RECEIPT_SCHEMA()
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== '23505') throw error
+          await trx.rawQuery(`ROLLBACK TO SAVEPOINT ${arbitration}`)
+          if (await isPostgresIdentityConflict(trx, postgresRelationId, error))
+            throw new E_RECEIPT_RETRY()
+          throw new E_RECEIPT_SCHEMA()
         }
-        result = JSON.parse(
-          serializeCanonicalJson(redaction.result, maxResultBytes, refuseResult)
-        ) as Result
+        await trx.rawQuery(`RELEASE SAVEPOINT ${arbitration}`)
+      } else {
+        // Two matching rows always differ in command_id or request_key.
+        const row = matchingReceipts[0]
+        if (
+          row.command_id !== input.requestIdentity.commandId ||
+          row.request_key !== input.requestIdentity.requestKey ||
+          row.payload_hash !== payloadHash
+        ) {
+          throw new E_DUPLICATE_REQUEST_CONFLICT()
+        }
+        if (readReceiptState(row.state) === 'pending') throw new E_DUPLICATE_REQUEST_IN_PROGRESS()
+        await this.#assertLive(frame)
+        let result = parseStoredResult<Result>(row.result, maxResultBytes)
+        // Only an explicit redaction can replace the original result.
+        const redaction = await input.authorizeReplay?.call(
+          operation,
+          context,
+          JSON.parse(row.result) as Result,
+          input.requestIdentity
+        )
+        await this.#assertLive(frame)
+        if (redaction !== undefined) {
+          if (
+            typeof redaction !== 'object' ||
+            redaction === null ||
+            redaction.action !== 'redact'
+          ) {
+            throw new InvalidArgumentsException(
+              'authorizeReplay must return a redaction or undefined'
+            )
+          }
+          result = JSON.parse(
+            serializeCanonicalJson(redaction.result, maxResultBytes, refuseResult)
+          ) as Result
+        }
+        this.#frames.advance(frame, 'close')
+        internalHooks.emitClosing()
+        return { replayed: true, result }
       }
-      this.#frames.advance(frame, 'close')
-      internalHooks.emitClosing()
-      return { replayed: true, result }
     }
 
     // Fresh only, in role order: parsing of the client's opaque authorisation, the transactional
     // authorisation callback, then the write.
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     // Operation permits parser omission only when Authorization includes undefined.
     const authorization = operation.parseAuthorization?.(input.authorization) as Authorization
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     await operation.authorizeExecute?.(context, authorization)
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     const result = await operation.work(context, authorization)
-    this.#assertLive(frame)
+    await this.#assertLive(frame)
     this.#frames.advance(frame, 'close')
     internalHooks.emitClosing()
-    await completeReceipt(trx, {
-      namespace,
-      commandId: input.requestIdentity.commandId,
-      serialized: serializeCanonicalJson(result, maxResultBytes, refuseResult),
-    })
+    await completeReceipt(
+      trx,
+      {
+        namespace,
+        commandId: input.requestIdentity.commandId,
+        serialized: serializeCanonicalJson(result, maxResultBytes, refuseResult),
+      },
+      table
+    )
     return { replayed: false, result }
   }
 
   /**
-   * Refuses connections the package cannot keep safe: any dialect but better-sqlite3, a pool above
-   * one connection, or a second named connection on a SQLite file another connection already uses.
-   * better-sqlite3 waits for locks synchronously, so a second in-process writer stalls the event loop
-   * while the transaction holding the lock cannot commit.
+   * Supports better-sqlite3 and PostgreSQL. SQLite requires a pool of one and one registered
+   * writer per database file. better-sqlite3 waits for locks synchronously, so a second in-process
+   * writer stalls the event loop while the transaction holding the lock cannot commit.
    *
    * The first call also starts lost-transaction detection for the connection, which covers only
    * what happens after it. Call it at boot (in a preload) for each connection, and again after the
-   * connection is reopened; otherwise detection starts at the first deduplicated call, and a
-   * transaction SQLite ended before then is not seen.
+   * connection is reopened; otherwise detection starts at the first deduplicated call.
    *
    * @example
    * ```ts
@@ -643,9 +794,13 @@ class RequestDeduplicator {
    * ```
    */
   assertSupportedConnection(client: QueryClientContract | TransactionClientContract) {
-    if (client.dialect.name !== SUPPORTED_DIALECT) {
+    if (isPostgres(client)) {
+      this.#connections.watch(client)
+      return
+    }
+    if (client.dialect.name !== SQLITE_DIALECT) {
       throw new RuntimeException(
-        `Connection "${client.connectionName}" uses ${client.dialect.name}; request deduplication requires better-sqlite3`
+        `Connection "${client.connectionName}" uses ${client.dialect.name}; request deduplication requires better-sqlite3 or postgres`
       )
     }
     const config = (
@@ -698,7 +853,7 @@ class RequestDeduplicator {
     const run = this.#executeInTransaction({
       trx,
       operation,
-      admitInput: () => snapshotInput(input, operation, limits),
+      admitInput: () => snapshotInput(input, operation, limits, isPostgres(trx)),
       onClaimed: (frame) => {
         claimed = frame
       },
@@ -738,7 +893,7 @@ class RequestDeduplicator {
       )
     }
     this.assertSupportedConnection(client)
-    const admitted = snapshotInput(input, operation, limits)
+    const admitted = snapshotInput(input, operation, limits, isPostgres(client))
     const { outcome, verifiedSchema } = await client.transaction((trx) =>
       this.#executeInTransaction({
         trx,
@@ -746,7 +901,7 @@ class RequestDeduplicator {
         admitInput: () => admitted,
       })
     )
-    this.#schema.rememberCommitted(verifiedSchema)
+    if (verifiedSchema) this.#schema.rememberCommitted(verifiedSchema)
     return outcome
   }
 
@@ -779,8 +934,12 @@ class RequestDeduplicator {
     this.assertSupportedConnection(client)
     // Throws for an invalid Date, before any query.
     const cutoff = options.olderThan.toISOString()
-    const selectEligible = (query: DatabaseQueryBuilderContract) => {
-      void query.where('state', 'completed')
+    const selectEligible = (
+      trx: TransactionClientContract,
+      query: DatabaseQueryBuilderContract
+    ) => {
+      if (isPostgres(trx)) void query.whereRaw(`${postgresExactText('state')} = 'completed'`)
+      else void query.where('state', 'completed')
       // Stored timestamps have four-digit years. A year above 9999 is written "+YYYYYY", which sorts
       // before them as text, yet every stored receipt is older. (A year before 0 sorts first and
       // deletes nothing, which is also right.)
@@ -788,30 +947,61 @@ class RequestDeduplicator {
       return query
     }
     let total = 0
+    let previousBatchStalled = false
     for (;;) {
-      const deleted = await this.#withLockedReceipts(client, async (trx) => {
+      const batch = await this.#withLockedReceipts(client, async (trx, table) => {
+        if (isPostgres(trx)) {
+          const cutoffPredicate = cutoff.startsWith('+') ? '' : ' AND updated_at < ?'
+          const bindings = cutoff.startsWith('+') ? [PRUNE_BATCH_SIZE] : [cutoff, PRUNE_BATCH_SIZE]
+          const result = (await trx.rawQuery(
+            `WITH batch AS (
+               SELECT tableoid, ctid FROM ${table}
+               WHERE ${postgresExactText('state')} = 'completed'${cutoffPredicate}
+               ORDER BY updated_at, id
+               LIMIT ? FOR UPDATE
+             )
+             DELETE FROM ${table} AS receipts
+             USING batch
+             WHERE receipts.tableoid = batch.tableoid AND receipts.ctid = batch.ctid
+             RETURNING receipts.id`,
+            bindings
+          )) as { rows: unknown[] }
+          const deleted = result.rows.length
+          if (deleted === PRUNE_BATCH_SIZE) return { deleted, exhausted: false }
+          const remaining = await selectEligible(
+            trx,
+            trx.from(receiptTableReference(trx, table)).select('id')
+          ).first()
+          return { deleted, exhausted: !remaining }
+        }
         // The schema check does not require a unique id, so the outer delete repeats the filter.
         // SQLite allows a NULL id under a text primary key, and `IN` never matches NULL, so the
         // delete takes NULL-id rows directly. Otherwise each one would shorten a full batch and end
         // the run with eligible rows left.
-        const batch = selectEligible(trx.from(QUALIFIED_RECEIPTS_TABLE).select('id')).limit(
-          PRUNE_BATCH_SIZE
-        )
-        return Number(
-          await selectEligible(trx.from(QUALIFIED_RECEIPTS_TABLE))
-            .where((query) => void query.whereIn('id', batch).orWhereNull('id'))
+        const selected = selectEligible(
+          trx,
+          trx.from(receiptTableReference(trx, table)).select('id')
+        ).limit(PRUNE_BATCH_SIZE)
+        const deleted = Number(
+          await selectEligible(trx, trx.from(receiptTableReference(trx, table)))
+            .where((query) => void query.whereIn('id', selected).orWhereNull('id'))
             .delete()
         )
+        return { deleted, exhausted: deleted < PRUNE_BATCH_SIZE }
       })
-      total += deleted
-      if (deleted < PRUNE_BATCH_SIZE) return total
+      total += batch.deleted
+      if (batch.exhausted) return total
+      if (batch.deleted === 0 && previousBatchStalled) {
+        throw new E_RECEIPT_SCHEMA('PostgreSQL pruning could not delete eligible receipts')
+      }
+      previousBatchStalled = batch.deleted === 0
       await pause(PRUNE_PAUSE_MS)
     }
   }
 
   /**
    * Removes one confirmed orphaned pending receipt by its stored row ID and returns whether it
-   * was removed. Owns its transaction and uses the SQLite writer lock.
+   * was removed. Owns its transaction and verifies the qualified receipt table.
    *
    * Before calling, quiesce the affected operation and verify that running it again is safe.
    * A pending receipt can survive an early host commit alongside application writes.
@@ -835,26 +1025,39 @@ class RequestDeduplicator {
       )
     }
     this.assertSupportedConnection(client)
-    return this.#withLockedReceipts(client, async (trx) => {
+    return this.#withLockedReceipts(client, async (trx, table) => {
+      const postgres = isPostgres(trx)
+      const id = postgres ? postgresExactText('id') : 'id COLLATE BINARY'
+      const state = postgres ? postgresExactText('state') : 'state COLLATE BINARY'
       const deleted = await trx
-        .from(QUALIFIED_RECEIPTS_TABLE)
-        .whereRaw('id COLLATE BINARY = ?', [receiptId])
-        .whereRaw("state COLLATE BINARY = 'pending'")
+        .from(receiptTableReference(trx, table))
+        .whereRaw(`${id} = ?`, [receiptId])
+        .whereRaw(`${state} = 'pending'`)
         .whereNull('result')
         .delete()
-      return Number(deleted) > 0
+      const count = Number(deleted)
+      if (count > 1) {
+        throw new E_RECEIPT_SCHEMA('Multiple eligible pending receipts share the recovery ID')
+      }
+      return count === 1
     })
   }
 
   #withLockedReceipts<Result>(
     client: QueryClientContract,
-    mutate: (trx: TransactionClientContract) => Promise<Result>
+    mutate: (trx: TransactionClientContract, table: string) => Promise<Result>
   ): Promise<Result> {
     return client.transaction(async (trx) => {
       const connection = await this.#bindOpenTransaction(trx)
-      await this.#schema.lockAndVerify(trx, connection)
+      let table = QUALIFIED_RECEIPTS_TABLE
+      if (isPostgres(trx)) {
+        const postgresTable = await resolvePostgresReceiptTable(trx)
+        table = postgresTable.table
+      } else {
+        await this.#schema.lockAndVerify(trx, connection)
+      }
       this.#assertOpenTransaction(trx, connection)
-      const result = await mutate(trx)
+      const result = await mutate(trx, table)
       this.#assertOpenTransaction(trx, connection)
       return result
     })

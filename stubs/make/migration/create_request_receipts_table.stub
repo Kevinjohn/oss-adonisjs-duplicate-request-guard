@@ -12,10 +12,13 @@ export default class extends BaseSchema {
   async up() {
     this.schema.createTable(this.tableName, (table) => {
       table.string('id', 36).primary()
-      table.string('scope_id', 255).notNullable()
-      table.string('command_id', 255).notNullable()
-      table.string('operation', 255).notNullable()
-      table.string('request_key', 255).notNullable()
+      for (const column of ['scope_id', 'command_id', 'operation', 'request_key']) {
+        // The guard enforces byte limits before writing. PostgreSQL also enforces VARCHAR lengths.
+        const identity = this.db.dialect.name === 'postgres'
+          ? table.specificType(column, 'text COLLATE pg_catalog."C"')
+          : table.string(column, 255)
+        identity.notNullable()
+      }
       table.string('payload_hash', 64).notNullable()
       table.string('state', 16).notNullable()
       table.text('result').nullable()

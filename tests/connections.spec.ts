@@ -44,8 +44,8 @@ function makeWriterPool() {
   return { listeners, pool }
 }
 
-test.group('only better-sqlite3 is supported', () => {
-  for (const name of ['postgres', 'mysql', 'mssql', 'sqlite3', 'libsql']) {
+test.group('unsupported dialects', () => {
+  for (const name of ['mysql', 'mssql', 'sqlite3', 'libsql']) {
     test(`a ${name} connection is refused as unsupported configuration`, async ({ assert }) => {
       const fake = { dialect: { name }, connectionName: name, isTransaction: false } as never
       const { operation, calls } = makeNoteOperation()

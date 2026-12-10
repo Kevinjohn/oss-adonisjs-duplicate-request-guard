@@ -108,10 +108,19 @@ export class ReceiptSchemaException extends Exception {
   static message =
     'The request_receipts table does not match the current migration; write a migration that brings it in line with the current stub (configure never rewrites an existing migration)'
 
-  constructor() {
-    super()
+  constructor(message?: string) {
+    super(message)
   }
 }
+
+/** Receipt arbitration lost its matching row to concurrent maintenance or a new reservation. */
+export class ReceiptRetryException extends Exception {
+  static code = 'E_RECEIPT_RETRY'
+  static status = 409
+  static message = 'Receipt changed during reservation; retry the command with the same identity'
+}
+
+export const E_RECEIPT_RETRY = ReceiptRetryException
 
 /** A persisted receipt contains an unknown lifecycle state. */
 export class ReceiptCorruptException extends Exception {
@@ -136,9 +145,9 @@ export class ReceiptNotPendingException extends Exception {
 }
 
 /**
- * SQLite ended the host transaction underneath its Lucid client (`INSERT OR ROLLBACK`, a busy
- * abort), in an earlier operation or a host query. Statements on that client would now autocommit,
- * so deduplicated operations refuse it: roll the transaction back and start a new one.
+ * The host transaction ended or was replaced underneath its Lucid client. Statements on that
+ * client may now run outside the intended transaction, so deduplicated operations refuse it:
+ * roll the transaction back and start a new one.
  *
  * Only an ending observed after the connection was first checked is detected: by
  * `assertSupportedConnection`, or by the first deduplicated call. Check each connection at boot,
@@ -148,7 +157,7 @@ export class TransactionLostException extends Exception {
   static code = 'E_TRANSACTION_LOST'
   static status = 500
   static message =
-    'SQLite already ended this transaction; roll it back and run the command in a new one'
+    'The host transaction ended or changed; roll it back and run the command in a new one'
 
   constructor() {
     super()

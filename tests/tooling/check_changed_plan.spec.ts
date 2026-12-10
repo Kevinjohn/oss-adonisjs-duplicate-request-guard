@@ -67,6 +67,56 @@ test('a changed spec runs on its own and requires executed tests', ({ assert }) 
   })
 })
 
+test('a PostgreSQL integration spec runs with PostgreSQL 16 without the coverage wrapper', ({
+  assert,
+}) => {
+  const plan = planChangedChecks(makeChangedPaths('tests/postgres.spec.ts'))
+  const commands = listRunnableSteps(plan)
+
+  assert.deepEqual(commands['postgres tests (Docker required)'], [
+    'pnpm',
+    'test:pg',
+    '--files=tests/postgres.spec.ts',
+  ])
+  assert.deepEqual(commands.tests, undefined)
+  assert.deepInclude(
+    plan.find((step) => step.label === 'postgres tests (Docker required)'),
+    {
+      label: 'postgres tests (Docker required)',
+      countsTests: true,
+      requiresTests: true,
+    }
+  )
+})
+
+test('PostgreSQL routing selects an existing integration spec for the shared watcher and launcher', ({
+  assert,
+}) => {
+  for (const changed of ['src/connection_watcher.ts', 'bin/pg.sh']) {
+    assert.deepEqual(
+      listRunnableSteps(planChangedChecks(makeChangedPaths(changed)))[
+        'postgres tests (Docker required)'
+      ],
+      ['pnpm', 'test:pg', '--files=tests/postgres.spec.ts']
+    )
+    assert.isUndefined(
+      listRunnableSteps(
+        planChangedChecks([
+          { path: changed, deleted: false },
+          { path: 'tests/postgres.spec.ts', deleted: true },
+        ])
+      )['postgres tests (Docker required)']
+    )
+    assert.isUndefined(
+      listRunnableSteps(
+        planChangedChecks(makeChangedPaths(changed), {
+          postgresSpecAvailable: false,
+        })
+      )['postgres tests (Docker required)']
+    )
+  }
+})
+
 test('fixture-only changes identify the opt-in check and leave out standalone tests and build', ({
   assert,
 }) => {
@@ -91,6 +141,13 @@ test('package source and manifests run the suite and the build', ({ assert }) =>
     )
     assert.deepEqual(commands.tests, ['pnpm', 'quick:test'], path)
     assert.deepEqual(commands.build, ['pnpm', 'build'], path)
+    if (path === 'src/receipts.ts') {
+      assert.deepEqual(commands['postgres tests (Docker required)'], [
+        'pnpm',
+        'test:pg',
+        '--files=tests/postgres.spec.ts',
+      ])
+    }
   }
 })
 
@@ -272,7 +329,11 @@ test('--static still runs the changed specs on their own', ({ assert }) => {
   assert.deepInclude(plan, { label: 'test suite', skip: '--static leaves out pnpm quick:test' })
   assert.deepInclude(planChangedChecks(makeChangedPaths('src/receipts.ts'), { static: true }), {
     label: 'tests',
-    skip: 'no test files changed',
+    skip: 'no default test files changed',
+  })
+  assert.deepInclude(planChangedChecks(makeChangedPaths('src/receipts.ts'), { static: true }), {
+    label: 'postgres tests (Docker required)',
+    skip: '--static leaves out pnpm test:pg --files=tests/postgres.spec.ts',
   })
 })
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import { ListLoader } from '@adonisjs/core/ace'
 import Configure from '@adonisjs/core/commands/configure'
@@ -80,16 +81,33 @@ assert.deepEqual(await readdir(migrations), files)
 assert.equal(await readFile(new URL(files[0], migrations), 'utf8'), published)
 
 const app = new AppFactory().create(root, () => {})
+const postgres = process.env.DB_CLIENT === 'pg'
+const schema = `consumer_${randomUUID().replaceAll('-', '')}`
 const db = new Database(
   {
-    connection: 'sqlite',
-    connections: { sqlite: { client: 'better-sqlite3', connection: { filename: ':memory:' } } },
+    connection: 'test',
+    connections: {
+      test: postgres
+        ? {
+            client: 'pg',
+            connection: {
+              host: process.env.DB_HOST,
+              port: Number(process.env.DB_PORT),
+              user: process.env.DB_USER,
+              password: process.env.DB_PASSWORD,
+              database: process.env.DB_DATABASE,
+            },
+            searchPath: [schema],
+          }
+        : { client: 'better-sqlite3', connection: { filename: ':memory:' } },
+    },
   },
   new LoggerFactory().create(),
   new Emitter(app)
 )
 const client = db.connection()
 try {
+  if (postgres) await client.rawQuery(`CREATE SCHEMA ${schema}`)
   const { default: Migration } = await import(new URL(files[0], migrations).href)
   await new Migration(client, 'receipts', false).execUp()
   let fresh = 0
@@ -124,28 +142,72 @@ try {
     requestIdentity: { commandId: 'client-id', requestKey: 'client-key' },
     authorization: 'host-validated proof',
   }
-  const initial = await executeOld(client, oldOperation, {
-    ...input,
-    command: input.requestIdentity,
-  })
-  assert.deepEqual(initial, { replayed: false, result: { noteId: 1 } })
-  const repeated = await requestDeduplicator.execute(client, subpathOperation, {
-    ...input,
-    authorization: undefined,
-  })
-  assert.deepEqual(repeated, { replayed: true, result: initial.result })
-  assert.deepEqual(
-    await requestDeduplicator.execute(client, operation, {
+  if (postgres) {
+    await client.transaction(async (trx) => {
+      const first = await requestDeduplicator.executeIn(trx, operation, input)
+      assert.deepEqual(first, { replayed: false, result: { noteId: 1 } })
+      const repeated = await requestDeduplicator.executeIn(trx, operation, {
+        ...input,
+        authorization: undefined,
+      })
+      assert.deepEqual(repeated, { replayed: true, result: first.result })
+      const failedInput = {
+        ...input,
+        requestIdentity: { commandId: 'failed-id', requestKey: 'failed-key' },
+      }
+      await assert.rejects(
+        requestDeduplicator.executeIn(
+          trx,
+          {
+            ...operation,
+            async authorizeExecute({ trx: tx }) {
+              await assert.rejects(tx.rawQuery('SELECT 1 / 0'), { code: '22012' })
+            },
+          },
+          failedInput
+        ),
+        { code: '25P02', severity: 'ERROR' }
+      )
+      assert.equal(fresh, 1)
+      assert.deepEqual(await requestDeduplicator.executeIn(trx, operation, failedInput), {
+        replayed: false,
+        result: { noteId: 2 },
+      })
+    })
+    assert.equal((await client.from('request_receipts')).length, 2)
+    console.log(
+      'Packed PostgreSQL candidate configured, migrated, executed, replayed and recovered from failed authorization.'
+    )
+  } else {
+    const initial = await executeOld(client, oldOperation, {
       ...input,
-      requestIdentity: { commandId: 'fresh-id', requestKey: 'fresh-key' },
-    }),
-    { replayed: false, result: { noteId: 2 } }
-  )
-  assert.equal(access, 3)
-  assert.equal(replay, 1)
-  assert.equal(fresh, 2)
-  assert.equal((await client.from('request_receipts')).length, 2)
-  console.log('Packed candidate configured twice, ran its migration and replayed a v0.1.3 receipt.')
+      command: input.requestIdentity,
+    })
+    assert.deepEqual(initial, { replayed: false, result: { noteId: 1 } })
+    const repeated = await requestDeduplicator.execute(client, subpathOperation, {
+      ...input,
+      authorization: undefined,
+    })
+    assert.deepEqual(repeated, { replayed: true, result: initial.result })
+    assert.deepEqual(
+      await requestDeduplicator.execute(client, operation, {
+        ...input,
+        requestIdentity: { commandId: 'fresh-id', requestKey: 'fresh-key' },
+      }),
+      { replayed: false, result: { noteId: 2 } }
+    )
+    assert.equal(access, 3)
+    assert.equal(replay, 1)
+    assert.equal(fresh, 2)
+    assert.equal((await client.from('request_receipts')).length, 2)
+    console.log(
+      'Packed candidate configured twice, ran its migration and replayed a v0.1.3 receipt.'
+    )
+  }
 } finally {
-  await db.manager.closeAll()
+  try {
+    if (postgres) await client.rawQuery(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+  } finally {
+    await db.manager.closeAll()
+  }
 }

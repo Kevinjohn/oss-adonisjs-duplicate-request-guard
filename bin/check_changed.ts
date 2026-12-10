@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
   CheckOutput,
@@ -10,8 +11,12 @@ import {
 const root = fileURLToPath(new URL('../', import.meta.url))
 const stepLimitMs = 15 * 60 * 1000
 const termGraceMs = 5000
+// The launcher owns separate CLI and test groups. Its EXIT trap may need to stop a child,
+// discover the container, and remove it, each with a separate bounded cleanup interval.
+const postgresCleanupGraceMs = 30000
 const reapGraceMs = 5000
 let active: ChildProcess | undefined
+let activeOwnsPostgres = false
 let interruptedBy: NodeJS.Signals | undefined
 let interruptionCleanup: Promise<void> | undefined
 const signalErrors: unknown[] = []
@@ -74,7 +79,7 @@ function waitForOwnedProcessExit(child: ChildProcess, timeoutMs: number): Promis
   })
 }
 
-async function terminateOwnedProcess(child: ChildProcess): Promise<void> {
+async function terminateOwnedProcess(child: ChildProcess, graceMs = termGraceMs): Promise<void> {
   const failures: unknown[] = []
   try {
     signalOwnedProcess(child, 'SIGTERM')
@@ -84,7 +89,7 @@ async function terminateOwnedProcess(child: ChildProcess): Promise<void> {
 
   let stopped = false
   try {
-    stopped = await waitForOwnedProcessExit(child, termGraceMs)
+    stopped = await waitForOwnedProcessExit(child, graceMs)
   } catch (error) {
     failures.push(error)
   }
@@ -109,13 +114,15 @@ function interrupt(signal: NodeJS.Signals): void {
   if (!interruptedBy) {
     interruptedBy = signal
     const child = active
-    interruptionCleanup = child ? terminateOwnedProcess(child) : Promise.resolve()
+    interruptionCleanup = child
+      ? terminateOwnedProcess(child, activeOwnsPostgres ? postgresCleanupGraceMs : termGraceMs)
+      : Promise.resolve()
     void interruptionCleanup.catch((error) => abandonActive?.(error))
     return
   }
 
   const child = active
-  if (!child) return
+  if (!child || activeOwnsPostgres) return
   try {
     signalOwnedProcess(child, 'SIGKILL')
   } catch (error) {
@@ -158,12 +165,17 @@ function runCheckStep(
   step: ChangedCheckStep
 ): Promise<{ status: number | null; output: string; testCount: number; cleanupError?: unknown }> {
   return new Promise((resolve) => {
-    const child = spawn(step.command[0], step.command.slice(1), {
+    // Give the resource owner the signal directly instead of depending on pnpm to forward it.
+    const [executable, ...args] = step.ownsPostgresContainer
+      ? ['bash', 'bin/pg.sh', 'test', ...step.command.slice(2)]
+      : step.command
+    const child = spawn(executable, args, {
       cwd: root,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     active = child
+    activeOwnsPostgres = step.ownsPostgresContainer === true
     const output = new CheckOutput()
     let spawnError: Error | undefined
     let timedOut = false
@@ -172,6 +184,13 @@ function runCheckStep(
     const timer = setTimeout(() => {
       timedOut = true
       output.append(`\n[check:changed] stopped after ${stepLimitMs / 60000} minutes\n`)
+      if (step.ownsPostgresContainer) {
+        void terminateOwnedProcess(child, postgresCleanupGraceMs).then(
+          () => releaseChild(),
+          (error) => releaseChild(error)
+        )
+        return
+      }
       let signalError: unknown
       try {
         signalOwnedProcess(child, 'SIGKILL')
@@ -219,7 +238,10 @@ function runCheckStep(
           cleanupError ??= error
         }
       }
-      if (active === child) active = undefined
+      if (active === child) {
+        active = undefined
+        activeOwnsPostgres = false
+      }
       abandonActive = undefined
       if (spawnError) output.append(`\n[check:changed] spawn failed: ${spawnError.message}\n`)
       if (cleanupError !== undefined) {
@@ -250,7 +272,10 @@ if (
 const changes = listChangedFiles(base)
 console.log(`[check:changed] ${changes.length} changed files since the merge-base with ${base}`)
 let hasFailedCheck = false
-for (const step of planChangedChecks(changes, { static: flags.includes('--static') })) {
+for (const step of planChangedChecks(changes, {
+  static: flags.includes('--static'),
+  postgresSpecAvailable: existsSync(new URL('../tests/postgres.spec.ts', import.meta.url)),
+})) {
   if (interruptedBy) break
   if ('skip' in step) {
     console.log(`skip ${step.label} (${step.skip})`)

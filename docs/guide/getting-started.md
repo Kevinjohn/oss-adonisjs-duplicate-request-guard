@@ -1,8 +1,9 @@
 # Getting started
 
-Request Deduplication runs on Node.js 24+, AdonisJS 7 and Lucid 22. It currently supports a
-`better-sqlite3` connection with `pool.max: 1`; other database dialects and multi-connection SQLite
-pools are rejected. The package is a pre-release installed from GitHub releases, not npm.
+Request Deduplication runs on Node.js 24+, AdonisJS 7 and Lucid 22. The current release supports
+`better-sqlite3` with `pool.max: 1`. The unreleased PostgreSQL candidate supports `pg` with
+PostgreSQL 16 and standard pooling. Other database dialects and multi-connection SQLite pools are
+rejected. The package is a pre-release installed from GitHub releases, not npm.
 
 ## Install and configure
 
@@ -21,8 +22,30 @@ node ace migration:run
 
 If your Lucid connection sets `migrations.paths`, make sure that list includes the path returned by
 `app.migrationsPath()` or move the published migration to a configured path. The guard checks the
-receipt table and both required unique indexes before callbacks run. The indexes must cover
-`(operation, command_id)` and `(operation, request_key)` with BINARY collation on both columns.
+receipt table and both required unique indexes before callbacks run. SQLite indexes use BINARY
+collation. Each PostgreSQL index key uses the deterministic collation of its column and standard
+btree equality on `(operation, command_id)` and `(operation, request_key)`. Deferrable indexes
+that participate in conflict arbitration are incompatible.
+
+Ordinary PostgreSQL table inheritance is rejected because parent unique indexes do not cover rows
+stored in ordinary child tables. Declarative partitions remain supported when the parent and its
+partitions satisfy the required constraints and index checks. Pause guarded traffic and receipt
+maintenance and drain open transactions before changing receipt storage or its schema. Resume
+after the migration completes.
+
+When upgrading an older PostgreSQL table created with `varchar(255)` columns, convert all four
+identity columns before using identities over 255 characters or configuring a byte limit above 255.
+Run this in a Lucid migration; PostgreSQL rebuilds the affected indexes during the type changes:
+
+```ts
+await this.db.rawQuery(`
+  ALTER TABLE request_receipts
+    ALTER COLUMN scope_id TYPE text COLLATE pg_catalog."C" USING scope_id::text,
+    ALTER COLUMN command_id TYPE text COLLATE pg_catalog."C" USING command_id::text,
+    ALTER COLUMN operation TYPE text COLLATE pg_catalog."C" USING operation::text,
+    ALTER COLUMN request_key TYPE text COLLATE pg_catalog."C" USING request_key::text
+`)
+```
 
 ## Define an operation
 

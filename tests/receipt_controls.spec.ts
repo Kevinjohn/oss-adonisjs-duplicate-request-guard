@@ -2,7 +2,13 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { test } from '@japa/runner'
 import { RECEIPTS_TABLE, errors, requestDeduplicator, type Operation } from '../index.ts'
 import { completeReceipt } from '../src/receipts.ts'
-import { countRows, createDatabase, listReceipts, makeOperationInput } from './helpers.ts'
+import {
+  countRows,
+  createDatabase,
+  listReceipts,
+  loadMigration,
+  makeOperationInput,
+} from './helpers.ts'
 
 const COMMAND_INDEX = 'request_receipts_operation_command_id_unique'
 const KEY_INDEX = 'request_receipts_operation_request_key_unique'
@@ -27,6 +33,55 @@ function makeTrackedOperation() {
 }
 
 test.group('receipt state invariants', () => {
+  test('legacy SQLite state collation governs completion and prune while recovery stays exact', async ({
+    assert,
+  }) => {
+    const { client } = await createDatabase()
+    await client.schema.dropTable(RECEIPTS_TABLE)
+    await client.rawQuery(`CREATE TABLE request_receipts (
+      id TEXT PRIMARY KEY COLLATE NOCASE,
+      scope_id TEXT NOT NULL,
+      command_id TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      request_key TEXT NOT NULL,
+      payload_hash TEXT NOT NULL,
+      state TEXT COLLATE NOCASE NOT NULL,
+      result TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`)
+    await client.rawQuery(
+      `CREATE UNIQUE INDEX ${COMMAND_INDEX} ON request_receipts (operation, command_id)`
+    )
+    await client.rawQuery(
+      `CREATE UNIQUE INDEX ${KEY_INDEX} ON request_receipts (operation, request_key)`
+    )
+
+    const { operation } = makeTrackedOperation()
+    const uppercasePending: typeof operation = {
+      ...operation,
+      async work(context, authorization) {
+        await context.trx.from(RECEIPTS_TABLE).update({ state: 'PENDING' })
+        return operation.work(context, authorization)
+      },
+    }
+    assert.propertyVal(
+      await requestDeduplicator.execute(client, uppercasePending, makeOperationInput(1)),
+      'replayed',
+      false
+    )
+    await client.from(RECEIPTS_TABLE).update({ id: 'StoredID', state: 'PENDING', result: null })
+    assert.isFalse(await requestDeduplicator.recoverPendingReceipt(client, 'StoredID'))
+    await client.from(RECEIPTS_TABLE).update({ state: 'pending' })
+    assert.isFalse(await requestDeduplicator.recoverPendingReceipt(client, 'storedid'))
+    await client.from(RECEIPTS_TABLE).update({ state: 'COMPLETED', result: '{}' })
+    assert.equal(
+      await requestDeduplicator.pruneReceipts(client, { olderThan: new Date('9999-01-01') }),
+      1
+    )
+    assert.equal(await countRows(client, RECEIPTS_TABLE), 0)
+  })
+
   test('the published migration rejects invalid receipt state and result combinations', async ({
     assert,
   }) => {
@@ -48,6 +103,10 @@ test.group('receipt state invariants', () => {
     const [receipt] = await listReceipts(client)
     assert.equal(receipt.state, 'completed')
     assert.equal(receipt.result, '"éé"')
+
+    const Migration = await loadMigration()
+    await new Migration(client, 'receipts', false).execDown()
+    assert.isFalse(await client.schema.hasTable(RECEIPTS_TABLE))
   })
 
   test('an invalid state in a legacy table is reported as corruption before replay', async ({
