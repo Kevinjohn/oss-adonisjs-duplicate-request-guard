@@ -102,7 +102,7 @@ export function throwIfInterrupted() {
   if (interruptedBy) throw new Error(`Consumer gate interrupted by ${interruptedBy}`)
 }
 
-type CommandOptions = {
+export type CommandOptions = {
   command: string
   args: string[]
   cwd: string
@@ -111,18 +111,20 @@ type CommandOptions = {
   cleanup?: boolean
   timeoutMs?: number
   terminationGraceMs?: number
+  captureStderr?: boolean
 }
 
-type CommandOutcome = {
+export type CommandOutcome = {
   status: number | null
   signal: NodeJS.Signals | null
   stdout: string
+  stderr: string
   error?: Error
   cleanupError?: unknown
 }
 
 /** Run one bounded command without logging potentially sensitive child output. */
-export async function runCommand({
+export async function runCommandOutcome({
   command,
   args,
   cwd,
@@ -130,7 +132,8 @@ export async function runCommand({
   cleanup = false,
   timeoutMs = 10 * 60 * 1000,
   terminationGraceMs = 5_000,
-}: CommandOptions): Promise<string> {
+  captureStderr = false,
+}: CommandOptions): Promise<CommandOutcome> {
   const label = `${command} ${args.join(' ')}`
   const stopIfInterrupted = () => {
     if (interruptedBy && !cleanup) throw new Error(`${label} interrupted by ${interruptedBy}`)
@@ -145,8 +148,9 @@ export async function runCommand({
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    activeChildren.add(child)
+    if (!cleanup) activeChildren.add(child)
     let stdout = ''
+    let stderr = ''
     let outputSize = 0
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       outputSize += Buffer.byteLength(chunk)
@@ -155,7 +159,11 @@ export async function runCommand({
         void terminateChild(child, terminationGraceMs)
       } else stdout += chunk
     })
-    child.stderr.resume()
+    if (captureStderr) {
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+        stderr = (stderr + chunk).slice(-16 * 1024)
+      })
+    } else child.stderr.resume()
     const timer = setTimeout(() => {
       timedOut = true
       void terminateChild(child, terminationGraceMs)
@@ -174,19 +182,19 @@ export async function runCommand({
       child.stdout.destroy()
       child.stderr.destroy()
       child.unref()
-      finish({ status: child.exitCode, signal: child.signalCode, stdout, cleanupError })
+      finish({ status: child.exitCode, signal: child.signalCode, stdout, stderr, cleanupError })
     })
-    child.once('error', (error) => finish({ status: null, signal: null, stdout, error }))
+    child.once('error', (error) => finish({ status: null, signal: null, stdout, stderr, error }))
     child.once('close', (status, signal) => {
       clearTimeout(timer)
       const termination = activeTerminations.get(child)
       if (!termination) {
-        finish({ status, signal, stdout })
+        finish({ status, signal, stdout, stderr })
         return
       }
       void termination.then(
-        () => finish({ status, signal, stdout }),
-        (cleanupError: unknown) => finish({ status, signal, stdout, cleanupError })
+        () => finish({ status, signal, stdout, stderr }),
+        (cleanupError: unknown) => finish({ status, signal, stdout, stderr, cleanupError })
       )
     })
   })
@@ -197,9 +205,22 @@ export async function runCommand({
     )
   }
   stopIfInterrupted()
-  if (timedOut || result.error || result.status !== 0) {
+  if (timedOut) {
     throw new Error(
       `${label} failed (${result.status ?? 'could not start'}${result.signal ? `, ${result.signal}` : ''}${timedOut ? ', timeout or output limit' : ''})`,
+      { cause: result.error }
+    )
+  }
+  return result
+}
+
+/** Run a command that must exit successfully. */
+export async function runCommand(options: CommandOptions): Promise<string> {
+  const result = await runCommandOutcome(options)
+  if (result.error || result.status !== 0) {
+    const label = `${options.command} ${options.args.join(' ')}`
+    throw new Error(
+      `${label} failed (${result.status ?? 'could not start'}${result.signal ? `, ${result.signal}` : ''})`,
       { cause: result.error }
     )
   }

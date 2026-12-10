@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ConsumerUsageError } from './arguments.ts'
-import { throwIfInterrupted } from './harness.ts'
+import { repoRoot } from './settings.ts'
+import { runCommandOutcome, throwIfInterrupted } from './harness.ts'
 
 const image = 'postgres:16'
 const ownerLabel = 'org.kevinjohn.request-dedup.consumer'
@@ -24,20 +24,19 @@ type DockerResult = {
   error?: Error
 }
 
-function runDocker(args: string[], timeoutMs: number): DockerResult {
-  const result = spawnSync('docker', args, {
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-    timeout: timeoutMs,
-    // Docker is a bounded supervisor command; force the CLI to exit at its deadline.
-    killSignal: 'SIGKILL',
+async function runDocker(
+  args: string[],
+  timeoutMs: number,
+  cleanup = false
+): Promise<DockerResult> {
+  return runCommandOutcome({
+    command: 'docker',
+    args,
+    cwd: repoRoot,
+    timeoutMs,
+    cleanup,
+    captureStderr: true,
   })
-  return {
-    status: result.status,
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? '',
-    ...(result.error ? { error: result.error } : {}),
-  }
 }
 
 function requireDockerSuccess(result: DockerResult, action: string) {
@@ -56,9 +55,9 @@ function validateOptions({ containerName, port }: ManagedPostgresOptions) {
   }
 }
 
-function assertContainerNameAvailable(containerName: string) {
+async function assertContainerNameAvailable(containerName: string) {
   const exactName = containerName.replaceAll('.', '[.]')
-  const result = runDocker(
+  const result = await runDocker(
     ['container', 'ls', '-a', '--filter', `name=^/${exactName}$`, '--format', '{{.ID}}'],
     10_000
   )
@@ -70,17 +69,17 @@ function assertContainerNameAvailable(containerName: string) {
   }
 }
 
-function ensureImage() {
-  const result = runDocker(['image', 'inspect', image], 10_000)
+async function ensureImage() {
+  const result = await runDocker(['image', 'inspect', image], 10_000)
   if (result.status === 0) return
   if (result.error || !result.stderr.includes('No such image')) {
     requireDockerSuccess(result, 'image inspection')
   }
-  requireDockerSuccess(runDocker(['image', 'pull', image], 300_000), 'image pull')
+  requireDockerSuccess(await runDocker(['image', 'pull', image], 300_000), 'image pull')
 }
 
-function findInvocationContainers(invocationId: string) {
-  const result = runDocker(
+async function findInvocationContainers(invocationId: string) {
+  const result = await runDocker(
     [
       'container',
       'ls',
@@ -91,7 +90,8 @@ function findInvocationContainers(invocationId: string) {
       '--filter',
       `label=${invocationLabel}=${invocationId}`,
     ],
-    10_000
+    10_000,
+    true
   )
   return requireDockerSuccess(result, 'owned-container lookup')
     .split('\n')
@@ -99,27 +99,28 @@ function findInvocationContainers(invocationId: string) {
     .filter(Boolean)
 }
 
-function removeContainerIds(containerIds: string[]) {
+async function removeContainerIds(containerIds: string[]) {
   for (const containerId of containerIds) {
     if (!/^[a-f0-9]{12,64}$/i.test(containerId)) {
       throw new Error('Docker returned an invalid owned container ID during cleanup')
     }
     requireDockerSuccess(
-      runDocker(['container', 'rm', '--force', '--volumes', containerId], 10_000),
+      await runDocker(['container', 'rm', '--force', '--volumes', containerId], 10_000, true),
       'cleanup'
     )
   }
 }
 
-function removeOwnedContainer(containerId: string | undefined, invocationId: string) {
-  removeContainerIds(containerId ? [containerId] : findInvocationContainers(invocationId))
+async function removeOwnedContainer(containerId: string | undefined, invocationId: string) {
+  const containerIds = containerId ? [containerId] : await findInvocationContainers(invocationId)
+  await removeContainerIds(containerIds)
 }
 
 async function waitForPostgres(containerId: string, user: string, database: string) {
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline) {
     throwIfInterrupted()
-    const ready = runDocker(
+    const ready = await runDocker(
       [
         'exec',
         containerId,
@@ -143,7 +144,7 @@ async function waitForPostgres(containerId: string, user: string, database: stri
     throw new Error('PostgreSQL 16 did not become ready before the deadline')
 
   const version = requireDockerSuccess(
-    runDocker(['exec', containerId, 'postgres', '--version'], 10_000),
+    await runDocker(['exec', containerId, 'postgres', '--version'], 10_000),
     'server version check'
   )
   if (!/PostgreSQL\) 16\.\d+/.test(version)) {
@@ -157,14 +158,21 @@ function combineFailures(previous: unknown, next: unknown) {
     : next
 }
 
+/** Yield once so a pending signal is handled before starting the owned container. */
+export async function checkInterruptionBeforeContainerStart() {
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  throwIfInterrupted()
+}
+
 /** Runs an action with a PostgreSQL 16 container owned by this invocation. */
 export async function withManagedPostgres<T>(
   options: ManagedPostgresOptions,
   action: (environment: NodeJS.ProcessEnv) => Promise<T>
 ): Promise<T> {
   validateOptions(options)
-  assertContainerNameAvailable(options.containerName)
-  ensureImage()
+  await assertContainerNameAvailable(options.containerName)
+  await ensureImage()
+  throwIfInterrupted()
 
   const invocationId = randomUUID()
   const password = randomBytes(32).toString('base64url')
@@ -181,7 +189,7 @@ export async function withManagedPostgres<T>(
       { mode: 0o600 }
     )
     const createdId = requireDockerSuccess(
-      runDocker(
+      await runDocker(
         [
           'container',
           'create',
@@ -206,7 +214,11 @@ export async function withManagedPostgres<T>(
       throw new Error('Docker did not return a valid PostgreSQL container ID')
     }
     containerId = createdId
-    requireDockerSuccess(runDocker(['container', 'start', containerId], 30_000), 'container start')
+    await checkInterruptionBeforeContainerStart()
+    requireDockerSuccess(
+      await runDocker(['container', 'start', containerId], 30_000),
+      'container start'
+    )
     await waitForPostgres(containerId, options.user, options.database)
     console.log(`Managed PostgreSQL 16 is ready on loopback port ${options.port}`)
     result = await action({
@@ -223,7 +235,7 @@ export async function withManagedPostgres<T>(
   }
 
   try {
-    removeOwnedContainer(containerId, invocationId)
+    await removeOwnedContainer(containerId, invocationId)
   } catch (error) {
     failure = combineFailures(failure, error)
   }
