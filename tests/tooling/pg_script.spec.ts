@@ -267,7 +267,7 @@ test('cleans a created container when TERM arrives before the launcher registers
     instrumentedLauncher,
     launcher.replace(
       beforeRegistration,
-      `
+      () => `
   if [[ "$*" == "docker container create "* ]]; then
     for ((attempt=0; attempt<250; attempt++)); do
       if [[ -f "$MOCK_CREATED" ]]; then
