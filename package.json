@@ -1,7 +1,7 @@
 {
   "name": "@kevinjohn/adonisjs-request-deduplication",
   "description": "Run a repeated request once and return its first result, inside your Lucid transaction (AdonisJS 7)",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "engines": {
     "node": ">=24.0.0"
   },
