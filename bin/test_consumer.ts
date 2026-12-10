@@ -1,25 +1,18 @@
 #!/usr/bin/env node
 
-import { spawnSync } from 'node:child_process'
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { runConsumerApp } from './helpers/consumer/consumer_app.ts'
 import { interruptionExitCode, runCommand } from './helpers/consumer/harness.ts'
+import { withManagedPostgres } from './helpers/consumer/managed_postgres.ts'
 import {
   databases,
   externalPostgres,
+  makeManagedPostgresOptions,
   profiles,
   repoRoot,
   tempRoot,
 } from './helpers/consumer/settings.ts'
-
-function makeEnvironment(): NodeJS.ProcessEnv {
-  return {
-    ...process.env,
-    DB_CONTAINER: process.env.DB_CONTAINER ?? 'request-dedup-pg16',
-    DB_PORT: process.env.DB_PORT ?? '55433',
-  }
-}
 
 async function packCandidate() {
   runCommand({ command: 'pnpm', args: ['build'], cwd: repoRoot })
@@ -33,63 +26,36 @@ async function packCandidate() {
   return join(destination, archives[0])
 }
 
-const environment = makeEnvironment()
-const postgres = { owned: false }
-
-function startPostgres() {
-  if (!databases.includes('pg') || externalPostgres) return
-  const result = spawnSync(
-    'docker',
-    ['inspect', environment.DB_CONTAINER!, '--format', '{{.State.Running}}'],
-    {
-      encoding: 'utf8',
-    }
-  )
-  if (result.status === 0) {
-    throw new Error(
-      `PostgreSQL container ${environment.DB_CONTAINER} already exists; refusing to reuse it`
-    )
-  }
-  runCommand({
-    command: 'bash',
-    args: ['bin/pg.sh', 'start'],
-    cwd: repoRoot,
-    environment,
-  })
-  postgres.owned = true
-}
-
+let phase = 'candidate package build'
 try {
   const archive = await packCandidate()
-  startPostgres()
-  for (const profile of profiles) {
-    const result = await runConsumerApp(archive, profile)
-    console.log(`\nInstalled-consumer gate passed (${profile}: ${databases.join(', ')})`)
-    console.log(`Installed package: ${result.installedPath}`)
-    console.log(`Installed version: ${result.version}`)
+  const runProfiles = async (environment?: NodeJS.ProcessEnv) => {
+    for (const profile of profiles) {
+      phase = `${profile} installed consumer`
+      const result = await runConsumerApp(
+        archive,
+        profile,
+        environment,
+        !externalPostgres ? environment?.DB_PASSWORD : undefined
+      )
+      console.log(`Installed-consumer gate passed (${profile}: ${databases.join(', ')})`)
+      console.log(`Installed version: ${result.version}`)
+    }
   }
-} catch (error) {
-  console.error(error?.stack ?? error)
+  if (!databases.includes('pg')) await runProfiles()
+  else if (externalPostgres) await runProfiles(process.env)
+  else {
+    phase = 'managed PostgreSQL startup'
+    await withManagedPostgres(makeManagedPostgresOptions(), runProfiles)
+  }
+} catch {
+  console.error(`Installed-consumer gate failed during ${phase}`)
   process.exitCode = 1
 } finally {
   try {
-    if (postgres.owned) {
-      runCommand({
-        command: 'bash',
-        args: ['bin/pg.sh', 'stop'],
-        cwd: repoRoot,
-        environment,
-        cleanup: true,
-      })
-    }
-  } catch (error) {
-    console.error(error?.stack ?? error)
-    process.exitCode = 1
-  }
-  try {
     await rm(tempRoot, { recursive: true, force: true })
   } catch (error) {
-    console.error(error?.stack ?? error)
+    console.error('Installed-consumer temporary directory cleanup failed')
     process.exitCode = 1
   }
 }

@@ -17,6 +17,19 @@ import { type Database, parseConsumerArguments } from './arguments.ts'
 export const packageName = '@kevinjohn/adonisjs-request-deduplication'
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 export const fixtureRoot = join(repoRoot, 'tests/fixtures/release_consumer')
+export const fixtureFiles = [
+  'consumer.ts',
+  'adonisrc.ts',
+  'package.json',
+  'pnpm-workspace.yaml',
+  'tsconfig.json',
+]
+export const managedPostgresDefaults = {
+  containerName: 'request-dedup-pg16',
+  port: '55451',
+  user: 'package_test',
+  database: 'package_test',
+}
 
 if (Number(process.versions.node.split('.')[0]) !== 24) {
   throw new Error(`The installed-consumer gate requires Node 24; found ${process.versions.node}`)
@@ -24,41 +37,70 @@ if (Number(process.versions.node.split('.')[0]) !== 24) {
 
 export type { Database, Profile } from './arguments.ts'
 export const { profiles, databases } = parseConsumerArguments(process.argv.slice(2))
-/** CI and Docker runs supply their own PostgreSQL; otherwise `bin/pg.sh` manages one. */
+/** CI supplies a PostgreSQL service; otherwise this gate owns a managed PostgreSQL container. */
 export const externalPostgres = process.env.CONSUMER_PG_EXTERNAL === '1'
 
 export const tempRoot = await mkdtemp(join(tmpdir(), 'request-dedup-consumer-'))
 
-export function readConsumerEnvironment(appRoot: string, selected: Database): NodeJS.ProcessEnv {
+export function makeManagedPostgresOptions(environment: NodeJS.ProcessEnv = process.env) {
+  return {
+    containerName: environment.DB_CONTAINER ?? managedPostgresDefaults.containerName,
+    port: environment.DB_PORT ?? managedPostgresDefaults.port,
+    user: managedPostgresDefaults.user,
+    database: managedPostgresDefaults.database,
+  }
+}
+
+export function readConsumerEnvironment(
+  appRoot: string,
+  selected: Database,
+  baseEnvironment: NodeJS.ProcessEnv,
+  managedPostgresPassword?: string
+): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...baseEnvironment,
     CI: 'true',
     NODE_ENV: 'test',
-    PORT: process.env.PORT ?? '3333',
-    HOST: process.env.HOST ?? 'localhost',
-    APP_URL: process.env.APP_URL ?? 'http://localhost:3333',
-    LOG_LEVEL: process.env.LOG_LEVEL ?? 'error',
-    APP_KEY: process.env.APP_KEY ?? `base64:${randomBytes(32).toString('base64')}`,
+    PORT: baseEnvironment.PORT ?? '3333',
+    HOST: baseEnvironment.HOST ?? 'localhost',
+    APP_URL: baseEnvironment.APP_URL ?? 'http://localhost:3333',
+    LOG_LEVEL: baseEnvironment.LOG_LEVEL ?? 'error',
+    APP_KEY: baseEnvironment.APP_KEY ?? `base64:${randomBytes(32).toString('base64')}`,
+    TS_EXEC_PWD: appRoot,
   }
+  const withoutDatabaseEnvironment = Object.fromEntries(
+    Object.entries(environment).filter(
+      ([name]) => !name.startsWith('PG') && !name.startsWith('DB_')
+    )
+  )
   if (selected === 'sqlite') {
     return {
-      ...environment,
+      ...withoutDatabaseEnvironment,
       DB_CLIENT: 'better-sqlite3',
       DB_DATABASE: join(appRoot, 'tmp', `consumer-${selected}.sqlite3`),
     }
   }
-  if (externalPostgres) return { ...environment, DB_CLIENT: 'pg' }
-  // A managed run targets only the cluster `bin/pg.sh` starts, whatever the caller exported.
-  const managed = Object.fromEntries(
-    Object.entries(environment).filter(([name]) => !name.startsWith('PG'))
-  )
+  if (externalPostgres) {
+    if (!baseEnvironment.DB_DATABASE) {
+      throw new Error('DB_DATABASE is required when CONSUMER_PG_EXTERNAL=1')
+    }
+    return {
+      ...environment,
+      DB_CLIENT: 'pg',
+      DB_HOST: baseEnvironment.DB_HOST ?? '127.0.0.1',
+      DB_PORT: baseEnvironment.DB_PORT ?? '5432',
+    }
+  }
+  if (!managedPostgresPassword) throw new Error('Managed PostgreSQL credentials are unavailable')
+  const managedOptions = makeManagedPostgresOptions(baseEnvironment)
   return {
-    ...managed,
+    ...withoutDatabaseEnvironment,
     DB_CLIENT: 'pg',
     DB_HOST: '127.0.0.1',
-    DB_PORT: process.env.DB_PORT ?? '55451',
-    DB_USER: 'package_test',
-    DB_PASSWORD: process.env.DB_PASSWORD ?? 'package_test',
-    DB_DATABASE: 'package_test',
+    DB_PORT: managedOptions.port,
+    DB_USER: managedOptions.user,
+    DB_PASSWORD: managedPostgresPassword,
+    DB_DATABASE: managedOptions.database,
+    DB_SCHEMA: baseEnvironment.DB_SCHEMA,
   }
 }

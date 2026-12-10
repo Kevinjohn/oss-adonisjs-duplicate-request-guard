@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { readdir, readFile } from 'node:fs/promises'
 import { ListLoader } from '@adonisjs/core/ace'
@@ -82,8 +81,14 @@ assert.deepEqual(await readdir(migrations), files)
 assert.equal(await readFile(new URL(files[0], migrations), 'utf8'), published)
 
 const app = new AppFactory().create(root, () => {})
-const postgres = process.env.DB_CLIENT === 'pg'
-const schema = `consumer_${randomUUID().replaceAll('-', '')}`
+const clientType = process.env.DB_CLIENT
+assert.ok(
+  clientType === 'pg' || clientType === 'better-sqlite3',
+  'DB_CLIENT must select PostgreSQL or SQLite'
+)
+const postgres = clientType === 'pg'
+const schema = process.env.DB_SCHEMA
+if (postgres) assert.match(schema ?? '', /^consumer_[a-f0-9]{32}$/)
 const postgresClient = postgres
   ? new pg.Client({
       host: process.env.DB_HOST,
@@ -91,6 +96,7 @@ const postgresClient = postgres
       user: process.env.DB_USER,
       password: process.env.DB_PASSWORD,
       database: process.env.DB_DATABASE,
+      options: `-c search_path=${schema}`,
     })
   : undefined
 const db = new Database(
@@ -107,7 +113,7 @@ const db = new Database(
               password: process.env.DB_PASSWORD,
               database: process.env.DB_DATABASE,
             },
-            searchPath: [schema],
+            searchPath: [schema!],
           }
         : { client: 'better-sqlite3', connection: { filename: ':memory:' } },
     },
@@ -115,15 +121,18 @@ const db = new Database(
   new LoggerFactory().create(),
   new Emitter(app)
 )
-let schemaCreated = false
 try {
   if (postgresClient) {
     await postgresClient.connect()
     const { rows } = await postgresClient.query('SHOW server_version_num')
     const major = Math.floor(Number(rows[0].server_version_num) / 10_000)
     assert.equal(major, 16, `The PostgreSQL consumer gate needs PostgreSQL 16; found ${major}`)
-    await postgresClient.query(`CREATE SCHEMA "${schema}"`)
-    schemaCreated = true
+    const currentSchema = await postgresClient.query('SELECT current_schema() AS name')
+    assert.equal(
+      currentSchema.rows[0].name,
+      schema,
+      'The parent-owned schema must be selected before DDL'
+    )
   }
   const client = db.connection()
   const { default: Migration } = await import(new URL(files[0], migrations).href)
@@ -193,9 +202,7 @@ try {
       })
     })
     assert.equal((await client.from('request_receipts')).length, 2)
-    console.log(
-      'Packed consumer migrated, executed, replayed and recovered from failed authorization.'
-    )
+    console.log('Packed consumer PostgreSQL migration and runtime checks passed.')
   } else {
     const initial = await executeOld(client, oldOperation, {
       ...input,
@@ -218,18 +225,12 @@ try {
     assert.equal(replay, 1)
     assert.equal(fresh, 2)
     assert.equal((await client.from('request_receipts')).length, 2)
-    console.log('Packed consumer migrated, executed and replayed a receipt.')
+    console.log('Packed consumer SQLite migration and runtime checks passed.')
   }
 } finally {
   try {
     await db.manager.closeAll()
   } finally {
-    try {
-      if (postgresClient && schemaCreated) {
-        await postgresClient.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
-      }
-    } finally {
-      await postgresClient?.end()
-    }
+    await postgresClient?.end()
   }
 }

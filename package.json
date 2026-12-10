@@ -22,7 +22,7 @@
     "format": "prettier --write .",
     "format:check": "git ls-files -z | xargs -0 prettier --check --ignore-unknown --no-error-on-unmatched-pattern",
     "quick:test": "node --import=@poppinss/ts-exec --enable-source-maps bin/test.ts",
-    "test:built-exports": "pnpm build && TEST_BUILT_EXPORTS=1 pnpm quick:test --files=package_exports.spec.ts,package_files.spec.ts",
+    "test:built-exports": "TEST_BUILT_EXPORTS=1 pnpm quick:test --files=package_exports.spec.ts,package_files.spec.ts",
     "test:consumer": "node --import=@poppinss/ts-exec --enable-source-maps bin/test_consumer.ts",
     "pretest": "pnpm lint",
     "pg:start": "bash bin/pg.sh start",

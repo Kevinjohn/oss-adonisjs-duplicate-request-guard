@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
+// @ts-expect-error pg does not bundle declarations in this package's build dependencies.
+import pg from 'pg'
 import { stripVTControlCharacters } from 'node:util'
 import { copyFixture } from './fixture.ts'
 import { runCommand } from './harness.ts'
@@ -21,14 +24,20 @@ const floorPeers = {
   'typescript': '5.9.3',
 }
 
+type PostgresClient = {
+  connect(): Promise<void>
+  query(sql: string, values?: unknown[]): Promise<{ rowCount: number | null }>
+  end(): Promise<void>
+}
+
 async function installPackedPackage(appRoot: string, archive: string, profile: Profile) {
   const manifestPath = join(appRoot, 'package.json')
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
   manifest.dependencies[packageName] = `file:${archive}`
   if (profile === 'floor') {
-    for (const [name, version] of Object.entries(floorPeers)) {
-      manifest.dependencies[name] = version
-    }
+    manifest.dependencies['@adonisjs/core'] = floorPeers['@adonisjs/core']
+    manifest.dependencies['@adonisjs/lucid'] = floorPeers['@adonisjs/lucid']
+    manifest.devDependencies.typescript = floorPeers.typescript
     manifest.devDependencies.typescript6 = 'npm:typescript@6.0.3'
   } else {
     manifest.dependencies['@adonisjs/core'] = '^7.0.0'
@@ -73,6 +82,8 @@ async function inspectInstalledPackage(appRoot: string, archive: string) {
     archiveFiles.includes('package/build/stubs/make/migration/create_request_receipts_table.stub')
   )
   assert.ok(!archiveFiles.some((file) => /package\/(?:src|tests|bin)\//.test(file)))
+  assert.ok(!archiveFiles.some((file) => /package\/build\/(?:bin|tests)\//.test(file)))
+  assert.ok(archiveFiles.some((file) => /^package\/build\/.*\.d\.ts$/.test(file)))
   return { installedPath, version: metadata.version }
 }
 
@@ -99,24 +110,75 @@ try {
   await writeFile(join(appRoot, 'verify_package.mjs'), packageCheck)
   runCommand({ command: process.execPath, args: ['verify_package.mjs'], cwd: appRoot, environment })
 
+  const resolutionCheck = `import assert from 'node:assert/strict'
+import { dirname, join } from 'node:path'
+import { existsSync, realpathSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+const appContext = new URL('./package.json', import.meta.url)
+const candidateContext = new URL('./node_modules/${packageName}/package.json', import.meta.url)
+function packageInfo(context, name) {
+  let directory = dirname(fileURLToPath(import.meta.resolve(name, context)))
+  while (directory !== dirname(directory)) {
+    const manifestPath = join(directory, 'package.json')
+    if (existsSync(manifestPath)) {
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+      if (manifest.name === name) return { version: manifest.version, path: realpathSync(directory) }
+    }
+    directory = dirname(directory)
+  }
+  throw new Error('Package resolution metadata is missing')
+}
+function satisfiesPeer(version, range) {
+  return range.split('||').some((part) => {
+    const match = part.trim().match(/^\\^(\\d+)\\.(\\d+)\\.(\\d+)$/)
+    if (!match) return false
+    const floor = match.slice(1).map(Number)
+    const actual = version.split('.').map(Number)
+    return actual[0] === floor[0] && (actual[1] > floor[1] || (actual[1] === floor[1] && actual[2] >= floor[2]))
+  })
+}
+const candidate = JSON.parse(readFileSync(new URL('./node_modules/${packageName}/package.json', import.meta.url), 'utf8'))
+for (const name of ['@adonisjs/core', '@adonisjs/lucid', 'typescript']) {
+  const app = packageInfo(appContext, name)
+  const peer = packageInfo(candidateContext, name)
+  assert.equal(peer.version, app.version)
+  assert.equal(peer.path, app.path)
+  assert.ok(satisfiesPeer(peer.version, candidate.peerDependencies[name]), name + ' must satisfy the published peer range')
+}
+${
+  profile === 'floor'
+    ? `assert.equal(packageInfo(candidateContext, '@adonisjs/core').version, '7.0.0')
+assert.equal(packageInfo(candidateContext, '@adonisjs/lucid').version, '22.0.0')
+assert.equal(packageInfo(candidateContext, 'typescript').version, '5.9.3')`
+    : `assert.match(packageInfo(candidateContext, 'typescript').version, /^6\\./)`
+}
+assert.throws(() => import.meta.resolve('@adonisjs/assembler', candidateContext))
+`
+  await writeFile(join(appRoot, 'verify_resolution.mjs'), resolutionCheck)
+  runCommand({
+    command: process.execPath,
+    args: ['verify_resolution.mjs'],
+    cwd: appRoot,
+    environment,
+  })
+  console.log('Host and candidate peer versions match the declared ranges.')
+
   const compilers = [
     ['typescript', profile === 'floor' ? '5.9.3' : '6.x'],
     [profile === 'floor' ? 'typescript6' : 'typescript5', profile === 'floor' ? '6.0.3' : '5.9.3'],
   ] as const
   for (const [name, version] of compilers) {
     const compiler = `node_modules/${name}/bin/tsc`
-    if (version) {
-      const actual = runCommand({
-        command: process.execPath,
-        args: [compiler, '--version'],
-        cwd: appRoot,
-        environment,
-      }).trim()
-      if (version === '6.x') {
-        assert.match(actual, /^Version 6\.\d+\.\d+$/)
-      } else {
-        assert.equal(actual, `Version ${version}`)
-      }
+    const actual = runCommand({
+      command: process.execPath,
+      args: [compiler, '--version'],
+      cwd: appRoot,
+      environment,
+    }).trim()
+    if (version === '6.x') {
+      assert.match(actual, /^Version 6\.\d+\.\d+$/)
+    } else {
+      assert.equal(actual, `Version ${version}`)
     }
     runCommand({
       command: process.execPath,
@@ -127,29 +189,89 @@ try {
   }
 }
 
-function runConsumerDatabase(appRoot: string, database: Database, profile: Profile) {
-  const environment = readConsumerEnvironment(appRoot, database)
-  environment.PROFILE = profile
-  const output = stripVTControlCharacters(
-    runCommand({
-      command: process.execPath,
-      args: ['--import=@poppinss/ts-exec', 'consumer.ts'],
-      cwd: appRoot,
-      environment,
-    })
+async function runConsumerDatabase(
+  appRoot: string,
+  database: Database,
+  profile: Profile,
+  baseEnvironment: NodeJS.ProcessEnv,
+  managedPostgresPassword?: string
+) {
+  const schema = database === 'pg' ? `consumer_${randomUUID().replaceAll('-', '')}` : undefined
+  const environment = readConsumerEnvironment(
+    appRoot,
+    database,
+    baseEnvironment,
+    managedPostgresPassword
   )
-  assert.match(output, /Packed consumer migrated, executed/)
-  console.log(`Installed consumer passed (${profile}, ${database})`)
+  if (schema) environment.DB_SCHEMA = schema
+  let postgresClient: PostgresClient | undefined
+  if (database === 'pg') {
+    postgresClient = new pg.Client({
+      host: environment.DB_HOST,
+      port: Number(environment.DB_PORT),
+      user: environment.DB_USER,
+      password: environment.DB_PASSWORD,
+      database: environment.DB_DATABASE,
+    })
+  }
+  let postgresConnected = false
+  try {
+    if (postgresClient && schema) {
+      await postgresClient.connect()
+      postgresConnected = true
+      await postgresClient.query(`CREATE SCHEMA "${schema}"`)
+    }
+    const output = stripVTControlCharacters(
+      runCommand({
+        command: process.execPath,
+        args: ['--import=@poppinss/ts-exec', 'consumer.ts'],
+        cwd: appRoot,
+        environment,
+      })
+    )
+    assert.match(
+      output,
+      database === 'pg'
+        ? /Packed consumer PostgreSQL migration and runtime checks passed\./
+        : /Packed consumer SQLite migration and runtime checks passed\./
+    )
+    if (postgresClient) {
+      const result = await postgresClient.query(
+        'SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2',
+        [schema, 'request_receipts']
+      )
+      assert.equal(
+        result.rowCount,
+        1,
+        'Expected the consumer migration table in the parent-owned schema'
+      )
+    }
+    console.log(`Installed consumer passed (${profile}, ${database})`)
+  } finally {
+    try {
+      if (postgresClient && schema && postgresConnected) {
+        await postgresClient.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
+      }
+    } finally {
+      if (postgresConnected) await postgresClient?.end()
+    }
+  }
 }
 
-export async function runConsumerApp(archive: string, profile: Profile) {
+export async function runConsumerApp(
+  archive: string,
+  profile: Profile,
+  baseEnvironment: NodeJS.ProcessEnv = process.env,
+  managedPostgresPassword?: string
+) {
   const appRoot = join(tempRoot, profile)
   await copyFixture(fixtureRoot, appRoot)
   await installPackedPackage(appRoot, archive, profile)
   const installed = await inspectInstalledPackage(appRoot, archive)
-  const environment = readConsumerEnvironment(appRoot, 'sqlite')
-  environment.PROFILE = profile
+  const environment = readConsumerEnvironment(appRoot, 'sqlite', baseEnvironment)
   await verifyPublicApi(appRoot, environment, profile)
-  for (const database of databases) runConsumerDatabase(appRoot, database, profile)
+  for (const database of databases) {
+    await runConsumerDatabase(appRoot, database, profile, baseEnvironment, managedPostgresPassword)
+  }
   return { appRoot, ...installed }
 }

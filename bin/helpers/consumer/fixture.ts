@@ -7,20 +7,13 @@
  * file that was distributed with this source code.
  */
 
-import { cp, mkdir } from 'node:fs/promises'
-import { relative, sep } from 'node:path'
+import { copyFile, mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fixtureFiles } from './settings.ts'
 
-/** Copy filtered filesystem inputs, including untracked files, into a fresh application. */
+/** Copy only the checked-in inputs needed to build the isolated consumer application. */
 export async function copyFixture(source: string, destination: string) {
-  const omitted = new Set(['node_modules', 'tmp', 'build', '.adonisjs', '.git'])
-  await cp(source, destination, {
-    recursive: true,
-    filter(path) {
-      const components = relative(source, path).split(sep)
-      if (components.some((component) => omitted.has(component))) return false
-      const name = components.at(-1) ?? ''
-      return !/^\.env(?:$|\.)/.test(name) || name === '.env.example'
-    },
-  })
-  await mkdir(`${destination}/tmp`, { recursive: true })
+  await mkdir(destination, { recursive: true })
+  for (const file of fixtureFiles) await copyFile(join(source, file), join(destination, file))
+  await mkdir(join(destination, 'tmp'), { recursive: true })
 }

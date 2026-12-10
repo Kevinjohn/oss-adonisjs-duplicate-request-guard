@@ -47,6 +47,8 @@ test.group('Packed package files', () => {
       assert.deepEqual(metadata.files[0], 'build')
       assert.notInclude(files, 'build/bin/test_consumer.js')
       assert.notInclude(files, 'build/tests/execute.spec.js')
+      assert.isFalse(files.some((file) => /^build\/(?:bin|tests)\//.test(file)))
+      assert.isTrue(files.some((file) => /^build\/.*\.d\.ts$/.test(file)))
     } finally {
       await rm(destination, { recursive: true, force: true })
     }
