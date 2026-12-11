@@ -1,6 +1,6 @@
 # Getting started
 
-Request Deduplication runs on Node.js 24+, AdonisJS 7 and Lucid 22. Version 0.11.0 supports
+Request Deduplication runs on Node.js 24+, AdonisJS 7 and Lucid 22. Version 0.11.1 supports
 `better-sqlite3` with `pool.max: 1` and `pg` with PostgreSQL 16 and standard pooling. Other database dialects and multi-connection SQLite pools are
 rejected. The package is a pre-release installed from GitHub releases, not npm.
 

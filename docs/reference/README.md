@@ -1,6 +1,6 @@
 # Receipt lifecycle
 
-The receipt is the durable identity record for one operation attempt. Version 0.11.0 supports
+The receipt is the durable identity record for one operation attempt. Version 0.11.1 supports
 `better-sqlite3` with `pool.max: 1` and `pg` with PostgreSQL 16, standard pooling and `READ COMMITTED`.
 
 ## Receipt identity

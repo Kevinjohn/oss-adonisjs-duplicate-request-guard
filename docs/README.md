@@ -1,6 +1,6 @@
 # Request Deduplication
 
-Transactional request deduplication for AdonisJS 7 and Lucid 22. Version 0.11.0 supports SQLite
+Transactional request deduplication for AdonisJS 7 and Lucid 22. Version 0.11.1 supports SQLite
 with `better-sqlite3` and PostgreSQL 16 with `pg`.
 
 ## Start here
