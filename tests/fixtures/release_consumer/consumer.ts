@@ -270,6 +270,10 @@ async function verifyPostgresMigrationTable(schema: string) {
     statement_timeout: 10_000,
     lock_timeout: 5_000,
   })
+  let connectionFailure: Error | undefined
+  client.on('error', (error: Error) => {
+    connectionFailure ??= error
+  })
   let primaryFailure: unknown
   try {
     await client.connect()
@@ -288,13 +292,15 @@ async function verifyPostgresMigrationTable(schema: string) {
   try {
     await client.end()
   } catch (error) {
-    if (primaryFailure) {
+    const failure = primaryFailure ?? connectionFailure
+    if (failure) {
       throw new AggregateError(
-        [primaryFailure, error],
+        [failure, error],
         'PostgreSQL table verification and connection cleanup both failed'
       )
     }
     throw error
   }
   if (primaryFailure) throw primaryFailure
+  if (connectionFailure) throw connectionFailure
 }

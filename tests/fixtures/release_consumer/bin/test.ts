@@ -1,7 +1,6 @@
 import { assert } from '@japa/assert'
 import { expectTypeOf } from '@japa/expect-type'
 import { configure, processCLIArgs, run } from '@japa/runner'
-import { getConsumerResult } from '../consumer.ts'
 
 const peerResolution = process.argv.includes('--peer-resolution')
 processCLIArgs(
@@ -26,9 +25,8 @@ configure({
 
 await run()
 
-if (peerResolution) {
-  process.exitCode = process.exitCode ?? 0
-} else {
+if (!peerResolution) {
+  const { getConsumerResult } = await import('../consumer.ts')
   const result = getConsumerResult()
   if (typeof result === 'number') {
     await Promise.all([
