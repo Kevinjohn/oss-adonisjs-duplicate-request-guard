@@ -4,7 +4,7 @@ The [decision record](../DECISIONS.md) specifies dialect-specific receipt schema
 
 **GAP-01 — Resolved in the documentation.** The [errors guide](../README.md#errors) identifies a matching `pending` receipt as `E_DUPLICATE_REQUEST_IN_PROGRESS` and an unknown stored state as `errors.E_RECEIPT_CORRUPT`, matching [`readReceiptState` and reservation handling](../src/receipts.ts) and the [replay story](US-GUARD-03-authorize-replay.md).
 
-**GAP-02 — SQLite prune batch limit.** The [public method’s source comment](../src/receipts.ts#L908-L915) and [maintenance recipe](../docs/recipes/prune-receipts.md) now explain that SQLite selects up to 1,000 IDs per batch and can delete more eligible rows when IDs repeat or are `NULL`. [US-GUARD-05](US-GUARD-05-prune-receipts.md) follows that boundary. The decision to enforce a physical-row cap in those cases remains open.
+**GAP-02 — SQLite prune batch limit.** The [public method’s source comment](../src/receipts.ts#L908-L915) and [shared reference](../docs/reference/README.md#retention-and-recovery) explain that SQLite selects up to 1,000 IDs per batch and can delete more eligible rows when IDs repeat or are `NULL`; the [maintenance recipe](../docs/recipes/prune-receipts.md) links to that batch behavior. [US-GUARD-05](US-GUARD-05-prune-receipts.md) follows the same boundary. The decision to enforce a physical-row cap in those cases remains open.
 
 ## Retained boundaries
 
