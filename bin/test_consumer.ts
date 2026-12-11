@@ -2,14 +2,20 @@
 
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { ConsumerUsageError, parseConsumerArguments } from './helpers/consumer/arguments.ts'
+import { parseConsumerArguments } from './helpers/consumer/arguments.ts'
 import { runConsumerApp } from './helpers/consumer/consumer_app.ts'
+import {
+  type ConsumerPhase,
+  reportConsumerFailure,
+  runConsumerCheck,
+} from './helpers/consumer/diagnostics.ts'
 import {
   installConsumerSignals,
   interruptionExitCode,
   runCommand,
 } from './helpers/consumer/harness.ts'
 import { withManagedPostgres } from './helpers/consumer/managed_postgres.ts'
+import { ConsumerProfileError } from './helpers/consumer/profile_error.ts'
 import {
   externalPostgres,
   makeManagedPostgresOptions,
@@ -19,22 +25,26 @@ import {
 } from './helpers/consumer/settings.ts'
 
 async function packCandidate() {
-  await runCommand({ command: 'pnpm', args: ['build'], cwd: repoRoot })
+  await runConsumerCheck('build candidate package', () =>
+    runCommand({ command: 'pnpm', args: ['build'], cwd: repoRoot })
+  )
   const destination = join(tempRoot, 'package')
-  await mkdir(destination)
-  await runCommand({
-    command: 'pnpm',
-    args: ['pack', '--pack-destination', destination],
-    cwd: repoRoot,
+  return runConsumerCheck('pack candidate archive', async () => {
+    await mkdir(destination)
+    await runCommand({
+      command: 'pnpm',
+      args: ['pack', '--pack-destination', destination],
+      cwd: repoRoot,
+    })
+    const entries = await readdir(destination)
+    const archives = entries.filter((name) => name.endsWith('.tgz'))
+    if (archives.length !== 1)
+      throw new Error(`Expected one package archive; found ${archives.length}`)
+    return join(destination, archives[0])
   })
-  const entries = await readdir(destination)
-  const archives = entries.filter((name) => name.endsWith('.tgz'))
-  if (archives.length !== 1)
-    throw new Error(`Expected one package archive; found ${archives.length}`)
-  return join(destination, archives[0])
 }
 
-let phase = 'candidate package build'
+let phase: ConsumerPhase = 'candidate package build'
 installConsumerSignals()
 let profiles: ReturnType<typeof parseConsumerArguments>['profiles'] = []
 let databases: ReturnType<typeof parseConsumerArguments>['databases'] = []
@@ -48,14 +58,18 @@ try {
   const runProfiles = async (environment?: NodeJS.ProcessEnv) => {
     for (const profile of profiles) {
       phase = `${profile} installed consumer`
-      const result = await runConsumerApp(
-        archive,
-        profile,
-        environment,
-        !externalPostgres ? environment?.DB_PASSWORD : undefined
-      )
-      console.log(`Installed-consumer gate passed (${profile}: ${databases.join(', ')})`)
-      console.log(`Installed version: ${result.version}`)
+      try {
+        const result = await runConsumerApp(
+          archive,
+          profile,
+          environment,
+          !externalPostgres ? environment?.DB_PASSWORD : undefined
+        )
+        console.log(`Installed-consumer gate passed (${profile}: ${databases.join(', ')})`)
+        console.log(`Installed version: ${result.version}`)
+      } catch (error) {
+        throw new ConsumerProfileError(profile, error)
+      }
     }
   }
   if (!databases.includes('pg')) await runProfiles()
@@ -66,11 +80,18 @@ try {
     for (const name of Object.keys(process.env)) {
       if (name.startsWith('PG')) delete process.env[name]
     }
-    await withManagedPostgres(makeManagedPostgresOptions(), runProfiles)
+    await withManagedPostgres(makeManagedPostgresOptions(), async (environment) => {
+      await runProfiles(environment)
+      phase = 'managed PostgreSQL cleanup'
+    })
   }
 } catch (error) {
-  const reason = error instanceof ConsumerUsageError ? `: ${error.message}` : ''
-  console.error(`Installed-consumer gate failed during ${phase}${reason}`)
+  reportConsumerFailure(
+    phase,
+    error,
+    phase === 'candidate package build' && profiles.length === 1 ? profiles[0] : undefined,
+    databases.length === 1 ? databases[0] : undefined
+  )
   process.exitCode = 1
 } finally {
   try {

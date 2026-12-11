@@ -52,7 +52,10 @@ JS
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-cp -- "$fixture/"{consumer.ts,adonisrc.ts,package.json,pnpm-workspace.yaml,tsconfig.json} "$consumer/"
+cp -- "$fixture/"{consumer.ts,check_exit_codes.ts,adonisrc.ts,package.json,pnpm-workspace.yaml,tsconfig.json} "$consumer/"
+mkdir -p -- "$consumer/bin" "$consumer/tests"
+cp -- "$fixture/bin/test.ts" "$consumer/bin/test.ts"
+cp -- "$fixture/tests/consumer.spec.ts" "$consumer/tests/consumer.spec.ts"
 cp -- "${1:?Pass the path to the packed release candidate}" "$consumer/candidate.tgz"
 cd -- "$consumer"
 node --input-type=module <<'JS'

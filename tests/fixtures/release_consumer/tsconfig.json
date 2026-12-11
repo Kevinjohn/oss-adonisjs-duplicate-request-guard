@@ -1,4 +1,4 @@
 {
   "extends": "@adonisjs/tsconfig/tsconfig.app.json",
-  "include": ["consumer.ts"]
+  "include": ["bin/**/*.ts", "consumer.ts", "tests/**/*.ts"]
 }

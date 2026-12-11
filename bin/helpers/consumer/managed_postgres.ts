@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ConsumerUsageError } from './arguments.ts'
 import { repoRoot } from './settings.ts'
-import { runCommandOutcome, throwIfInterrupted } from './harness.ts'
+import { ConsumerCommandError, runCommandOutcome, throwIfInterrupted } from './harness.ts'
+import { type ConsumerCheck, ConsumerCheckError, runConsumerCheck } from './diagnostics.ts'
 
 const image = 'postgres:16'
 const ownerLabel = 'org.kevinjohn.request-dedup.consumer'
@@ -17,31 +18,33 @@ type ManagedPostgresOptions = {
   database: string
 }
 
-type DockerResult = {
-  status: number | null
-  stdout: string
-  stderr: string
-  error?: Error
-}
-
 async function runDocker(
+  action: ConsumerCheck,
   args: string[],
   timeoutMs: number,
   cleanup = false
-): Promise<DockerResult> {
-  return runCommandOutcome({
-    command: 'docker',
-    args,
-    cwd: repoRoot,
-    timeoutMs,
-    cleanup,
-    captureStderr: true,
-  })
+) {
+  return runConsumerCheck(
+    action,
+    () =>
+      runCommandOutcome({
+        command: 'docker',
+        args,
+        cwd: repoRoot,
+        timeoutMs,
+        cleanup,
+        captureStderr: true,
+      }),
+    'pg'
+  )
 }
 
-function requireDockerSuccess(result: DockerResult, action: string) {
+function requireDockerSuccess(
+  result: Awaited<ReturnType<typeof runDocker>>,
+  action: ConsumerCheck
+) {
   if (result.error || result.status !== 0) {
-    throw new Error(`Docker ${action} failed (exit ${result.status ?? 'unavailable'})`)
+    throw new ConsumerCheckError(action, 'pg', new ConsumerCommandError(result))
   }
   return result.stdout.trim()
 }
@@ -57,11 +60,13 @@ function validateOptions({ containerName, port }: ManagedPostgresOptions) {
 
 async function assertContainerNameAvailable(containerName: string) {
   const exactName = containerName.replaceAll('.', '[.]')
+  const action = 'check Docker container name'
   const result = await runDocker(
+    action,
     ['container', 'ls', '-a', '--filter', `name=^/${exactName}$`, '--format', '{{.ID}}'],
     10_000
   )
-  const existing = requireDockerSuccess(result, 'container preflight')
+  const existing = requireDockerSuccess(result, action)
   if (existing) {
     throw new ConsumerUsageError(
       'The selected Docker container already exists. Set a unique DB_CONTAINER.'
@@ -70,16 +75,27 @@ async function assertContainerNameAvailable(containerName: string) {
 }
 
 async function ensureImage() {
-  const result = await runDocker(['image', 'inspect', image], 10_000)
+  const action = 'inspect PostgreSQL Docker image'
+  const result = await runDocker(action, ['image', 'inspect', image], 10_000)
   if (result.status === 0) return
   if (result.error || !result.stderr.includes('No such image')) {
-    requireDockerSuccess(result, 'image inspection')
+    requireDockerSuccess(result, action)
   }
-  requireDockerSuccess(await runDocker(['image', 'pull', image], 300_000), 'image pull')
+  await runDockerChecked('pull PostgreSQL Docker image', ['image', 'pull', image], 300_000)
+}
+
+async function runDockerChecked(
+  action: ConsumerCheck,
+  args: string[],
+  timeoutMs: number,
+  cleanup = false
+) {
+  return requireDockerSuccess(await runDocker(action, args, timeoutMs, cleanup), action)
 }
 
 async function findInvocationContainers(invocationId: string) {
-  const result = await runDocker(
+  const ids = await runDockerChecked(
+    'find owned PostgreSQL container',
     [
       'container',
       'ls',
@@ -93,7 +109,7 @@ async function findInvocationContainers(invocationId: string) {
     10_000,
     true
   )
-  return requireDockerSuccess(result, 'owned-container lookup')
+  return ids
     .split('\n')
     .map((id) => id.trim())
     .filter(Boolean)
@@ -102,11 +118,13 @@ async function findInvocationContainers(invocationId: string) {
 async function removeContainerIds(containerIds: string[]) {
   for (const containerId of containerIds) {
     if (!/^[a-f0-9]{12,64}$/i.test(containerId)) {
-      throw new Error('Docker returned an invalid owned container ID during cleanup')
+      throw new ConsumerCheckError('verify owned PostgreSQL container ID during cleanup', 'pg')
     }
-    requireDockerSuccess(
-      await runDocker(['container', 'rm', '--force', '--volumes', containerId], 10_000, true),
-      'cleanup'
+    await runDockerChecked(
+      'remove owned PostgreSQL container',
+      ['container', 'rm', '--force', '--volumes', containerId],
+      10_000,
+      true
     )
   }
 }
@@ -118,9 +136,11 @@ async function removeOwnedContainer(containerId: string | undefined, invocationI
 
 async function waitForPostgres(containerId: string, user: string, database: string) {
   const deadline = Date.now() + 30_000
+  let probe: Awaited<ReturnType<typeof runDocker>> | undefined
   while (Date.now() < deadline) {
     throwIfInterrupted()
-    const ready = await runDocker(
+    probe = await runDocker(
+      'probe PostgreSQL readiness',
       [
         'exec',
         containerId,
@@ -137,18 +157,25 @@ async function waitForPostgres(containerId: string, user: string, database: stri
       ],
       5_000
     )
-    if (ready.status === 0) break
+    if (probe.status === 0) break
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
-  if (Date.now() >= deadline)
-    throw new Error('PostgreSQL 16 did not become ready before the deadline')
+  if (Date.now() >= deadline) {
+    throw new ConsumerCheckError(
+      'PostgreSQL 16 readiness deadline expired',
+      'pg',
+      probe && new ConsumerCommandError(probe)
+    )
+  }
 
-  const version = requireDockerSuccess(
-    await runDocker(['exec', containerId, 'postgres', '--version'], 10_000),
-    'server version check'
+  const action = 'check managed PostgreSQL server version'
+  const version = await runDockerChecked(
+    action,
+    ['exec', containerId, 'postgres', '--version'],
+    10_000
   )
   if (!/PostgreSQL\) 16\.\d+/.test(version)) {
-    throw new Error('Managed server is not PostgreSQL 16')
+    throw new ConsumerCheckError(action, 'pg')
   }
 }
 
@@ -188,36 +215,35 @@ export async function withManagedPostgres<T>(
       `POSTGRES_USER=${options.user}\nPOSTGRES_PASSWORD=${password}\nPOSTGRES_DB=${options.database}\n`,
       { mode: 0o600 }
     )
-    const createdId = requireDockerSuccess(
-      await runDocker(
-        [
-          'container',
-          'create',
-          '--pull=never',
-          '--name',
-          options.containerName,
-          '--label',
-          `${ownerLabel}=true`,
-          '--label',
-          `${invocationLabel}=${invocationId}`,
-          '--publish',
-          `127.0.0.1:${options.port}:5432`,
-          '--env-file',
-          environmentFile,
-          image,
-        ],
-        30_000
-      ),
-      'container creation'
+    const createdId = await runDockerChecked(
+      'create PostgreSQL container',
+      [
+        'container',
+        'create',
+        '--pull=never',
+        '--name',
+        options.containerName,
+        '--label',
+        `${ownerLabel}=true`,
+        '--label',
+        `${invocationLabel}=${invocationId}`,
+        '--publish',
+        `127.0.0.1:${options.port}:5432`,
+        '--env-file',
+        environmentFile,
+        image,
+      ],
+      30_000
     )
     if (!/^[a-f0-9]{12,64}$/i.test(createdId)) {
-      throw new Error('Docker did not return a valid PostgreSQL container ID')
+      throw new ConsumerCheckError('verify newly created PostgreSQL container ID', 'pg')
     }
     containerId = createdId
     await checkInterruptionBeforeContainerStart()
-    requireDockerSuccess(
-      await runDocker(['container', 'start', containerId], 30_000),
-      'container start'
+    await runDockerChecked(
+      'start PostgreSQL container',
+      ['container', 'start', containerId],
+      30_000
     )
     await waitForPostgres(containerId, options.user, options.database)
     console.log(`Managed PostgreSQL 16 is ready on loopback port ${options.port}`)
@@ -240,7 +266,11 @@ export async function withManagedPostgres<T>(
     failure = combineFailures(failure, error)
   }
   try {
-    await rm(environmentDirectory, { recursive: true, force: true })
+    await runConsumerCheck(
+      'remove PostgreSQL credential directory',
+      () => rm(environmentDirectory, { recursive: true, force: true }),
+      'pg'
+    )
   } catch (error) {
     failure = combineFailures(failure, error)
   }

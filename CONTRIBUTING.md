@@ -107,3 +107,7 @@ When running alongside another managed server, use distinct values for both opti
 For an existing PostgreSQL 16 service, set `CONSUMER_PG_EXTERNAL=1` and provide `DB_DATABASE`
 (plus `DB_HOST`, `DB_PORT`, `DB_USER` and `DB_PASSWORD` as needed). Consumer temporary files are
 removed when the command exits.
+
+Failure diagnostics identify the check, peer profile, database, and subprocess outcome when
+available. An unexpected failure without a named check reports the phase alone. The gate keeps
+raw exceptions, subprocess output, and environment values out of these diagnostics.
