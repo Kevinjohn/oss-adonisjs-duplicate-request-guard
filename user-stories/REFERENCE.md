@@ -1,23 +1,24 @@
 # Reference
 
-Package source baseline `87c749f` (0.9.0). Tests and examples support source reconciliation but do not establish a runtime test result.
+See the [reviewed source revision](README.md) for the catalogue baseline. Test and example links identify evidence for the stated behaviours.
 
 ## Actors and boundaries
 
 - **operation caller**: host application code that has already authenticated an actor and scope, constructs an `Operation`, passes the client's `commandId` and `requestKey`, and maps package errors to a response. The package provides no UI or routes.
 - **Operation callbacks.** The transactional authorisation callbacks receive `{ actorId, scopeId, payload, trx }` with a frozen canonical JSON payload snapshot. `authorizeAccess` runs after input and schema validation, before reservation. Both entry points require exactly one [replay policy](../README.md#replay-visibility). A completed matching receipt with readable JSON within the result limit can return its original value under `replayVisibility: 'covered-by-access'`. With `authorizeReplay`, the callback also receives a separate parsed result and the frozen matched request identity. `parseAuthorization` runs synchronously on fresh reservations and receives only the client's opaque `authorization`. `authorizeExecute` and `work` run on fresh reservations and also receive the parsed authorisation. Transactional callbacks must use the supplied transaction for database work and be safe to rerun when the owner retries its callback.
-- **Transaction owner**: either `requestDeduplicator.execute`, which owns one transaction and does not retry, or the host/Account Kit using `executeIn` in its existing transaction.
-- **Operator**: configures the receipts migration and database connection and pool, chooses receipt retention, and [investigates and removes confirmed orphaned pending receipts](US-GUARD-07-recover-pending-receipt.md).
+- **Transaction owner**: either `requestDeduplicator.execute`, which opens one transaction without retrying, or the host using `executeIn` in its existing transaction. Account Kit is one optional host integration.
+- **Operator**: configures the receipt migration and database connection, can [check connections at startup](US-GUARD-08-check-connection.md), chooses receipt retention and [investigates confirmed orphaned pending receipts](US-GUARD-07-recover-pending-receipt.md).
 
 ## Shared source map
 
 - The shared `requestDeduplicator` instance exposes the `execute`, `executeIn`, `assertSupportedConnection`, `pruneReceipts`, and `recoverPendingReceipt` instance methods.
 - Public exports and error symbols: [`index.ts`](../index.ts).
 - Operation/context/identity/result types: [`src/types.ts`](../src/types.ts).
-- Reservation, execution, replay, pruning and recovery: [`src/receipts.ts`](../src/receipts.ts). Open operations, lost transactions and writer ownership use [the frame tracker](../src/operation_frame_tracker.ts), [the connection watcher](../src/connection_watcher.ts) and [the writer tracker](../src/writer_tracker.ts).
+- Reservation, execution, replay, pruning and recovery: [`src/receipts.ts`](../src/receipts.ts). Open operations use the [frame tracker](../src/operation_frame_tracker.ts). Connection ownership uses the [connection watcher](../src/connection_watcher.ts), its [PostgreSQL implementation](../src/postgres_connection_watcher.ts) and the [SQLite writer tracker](../src/writer_tracker.ts).
+- Receipt schema and table resolution: [SQLite](../src/receipt_schema.ts) and [PostgreSQL](../src/postgres_receipt_schema.ts). SQLite checks its schema under a writer lock. PostgreSQL verifies the qualified permanent table and its unique indexes inside the operation savepoint, then checks relation identity and inheritance again after `authorizeAccess`.
 - Migration setup: [`configure.ts`](../configure.ts), [`stubs/make/migration/create_request_receipts_table.stub`](../stubs/make/migration/create_request_receipts_table.stub).
-- Detailed contracts and host integration examples: [README](../README.md). There is no user-facing guide or built-in route.
-- Test evidence: [`tests/execute.spec.ts`](../tests/execute.spec.ts), [`tests/rollback.spec.ts`](../tests/rollback.spec.ts), [`tests/nesting.spec.ts`](../tests/nesting.spec.ts), [`tests/connections.spec.ts`](../tests/connections.spec.ts), [`tests/prune.spec.ts`](../tests/prune.spec.ts), [`tests/recover_pending_receipt.spec.ts`](../tests/recover_pending_receipt.spec.ts).
+- Detailed contracts and host integration examples: [README](../README.md), [transaction guide](../docs/guide/transactions.md) and [operation contract](../docs/reference/operation-contract.md). Library consumers supply their own routes and response mapping.
+- Test evidence: [SQLite execution](../tests/execute.spec.ts), [live PostgreSQL](../tests/postgres.spec.ts), [nesting](../tests/nesting.spec.ts), [rollback](../tests/rollback.spec.ts), [pruning](../tests/prune.spec.ts) and [pending receipt recovery](../tests/recover_pending_receipt.spec.ts).
 
 For retry decisions distinguish an [identity conflict](../tests/identity.spec.ts) or [invalid JSON value](../tests/values.spec.ts), [transaction ownership and pending receipts](../tests/owners.spec.ts), and [transaction loss](../tests/lost_transaction.spec.ts). Match the `code` or use `instanceof errors.E_<CODE>` for the corresponding [exception](../src/errors.ts).
 

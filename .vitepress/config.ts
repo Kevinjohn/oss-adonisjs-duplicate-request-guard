@@ -7,7 +7,8 @@ export default defineConfig({
   outDir: 'docs/.vitepress/dist',
   cacheDir: 'docs/.vitepress/cache',
   title: 'Request Deduplication',
-  description: 'Transactional request deduplication for AdonisJS 7 and Lucid 22 on SQLite',
+  description:
+    'Transactional request deduplication for AdonisJS 7 and Lucid 22 on SQLite and PostgreSQL',
   base: '/oss-adonisjs-duplicate-request-guard/',
   cleanUrls: true,
   lastUpdated: true,

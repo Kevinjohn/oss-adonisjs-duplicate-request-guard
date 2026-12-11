@@ -1,8 +1,7 @@
 # Receipt lifecycle
 
-The receipt is the durable identity record for one operation attempt. It is not a general audit log.
-The current release supports SQLite through `better-sqlite3` with `pool.max: 1`. The unreleased
-PostgreSQL candidate supports `pg` with PostgreSQL 16 and standard pooling.
+The receipt is the durable identity record for one operation attempt. Version 0.11.0 supports
+`better-sqlite3` with `pool.max: 1` and `pg` with PostgreSQL 16, standard pooling and `READ COMMITTED`.
 
 ## Receipt identity
 
@@ -15,7 +14,8 @@ while reusing an identity raises `E_DUPLICATE_REQUEST_CONFLICT`.
 Input fields and receipt schema are checked before `authorizeAccess`. After a transaction is bound,
 the guard takes the SQLite writer lock and checks the schema before opening a savepoint. On
 PostgreSQL, the guard opens the savepoint first and locks and verifies the qualified receipt
-table inside it. The guard checks liveness and current access before attempting a reservation.
+table inside it. The guard checks liveness and current access, then rechecks the PostgreSQL
+relation identity and inheritance before attempting a reservation.
 The fresh path parses optional opaque authorization, calls `authorizeExecute` when configured,
 runs `work`, validates and stores the JSON result, then releases the savepoint. A matching completed
 receipt is read and validated before the replay visibility policy runs.
@@ -71,9 +71,10 @@ leaves the receipt available for a retry with a sufficient result limit.
 ## Retention and recovery
 
 Schedule `requestDeduplicator.pruneReceipts(connection, { olderThan })` after clients can no longer
-retry. It deletes completed receipts in batches of at most 1,000, each in its own transaction, with a
-pause between batches. On PostgreSQL, consecutive batches that delete zero rows while eligible
-rows remain raise `E_RECEIPT_SCHEMA`. If a batch fails, prior batches remain deleted.
+retry. PostgreSQL deletes up to 1,000 completed receipts per batch. SQLite selects up to 1,000 IDs
+per batch and can delete more rows when eligible IDs repeat or are `NULL`. Each batch commits
+before pausing for other work. On PostgreSQL, two consecutive batches that delete zero rows while
+eligible rows remain raise `E_RECEIPT_SCHEMA`. If a batch fails, prior batches remain deleted.
 
 A pending receipt that survives its transaction is anomalous. Pause traffic and jobs for its
 operation, investigate committed writes and external effects, and reconcile them first. Keep the

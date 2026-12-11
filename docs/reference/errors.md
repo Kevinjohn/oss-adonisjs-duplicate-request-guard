@@ -10,7 +10,7 @@ are available through its `errors` namespace. For example, `E_DUPLICATE_REQUEST_
 | `E_DUPLICATE_REQUEST_CONFLICT` (409)         | Reusing either identifier conflicts when its paired identifier, scope or payload hash differs.                                      |
 | `E_DUPLICATE_REQUEST_IN_PROGRESS` (409)      | A matching receipt is still pending, including re-entry during a callback.                                                          |
 | `E_INVALID_COMMAND_VALUE` (400)              | Client identity or payload is malformed or exceeds its configured limit.                                                            |
-| `E_INVALID_COMMAND_RESULT`                   | A work result or replay redaction is not plain JSON.                                                                                |
+| `E_INVALID_COMMAND_RESULT`                   | A fresh result or replay redaction is invalid JSON data or too large, or a stored result is unreadable or exceeds the limit.        |
 | `E_CONCURRENT_OPERATION`                     | Concurrent sibling operations share a transaction.                                                                                  |
 | `E_UNAWAITED_NESTED_OPERATION`               | A nested operation was not awaited or an aborted operation reaches another checkpoint.                                              |
 | `E_RECEIPT_RETRY` (409)                      | A PostgreSQL reservation could not settle after concurrent receipt changes. Retry with the same identity.                           |
@@ -25,6 +25,7 @@ are available through its `errors` namespace. For example, `E_DUPLICATE_REQUEST_
 `E_RECEIPT_NOT_PENDING` reports “Command could not be completed”. Set
 `NODE_DEBUG=request-deduplication:receipts` to log whether completion matched zero or multiple
 pending rows. For a count above one, the diagnostic reports `updatedRowCount: 2`.
+See [diagnosing a receipt completion failure](../../user-stories/US-GUARD-09-diagnose-receipt-completion.md) for what the operator can observe.
 
 Underlying Lucid, SQLite, PostgreSQL and host callback errors propagate. PostgreSQL reports
 native SQLSTATEs, such as `25P02` for a failed transaction, `3B001` for a missing savepoint and
