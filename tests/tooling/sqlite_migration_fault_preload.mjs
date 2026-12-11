@@ -1,6 +1,7 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
+import { fixtureCanaries } from './consumer_failure_canaries.ts'
 
 const appRoot = process.cwd()
 const packageRoot = join(appRoot, 'node_modules', '@kevinjohn', 'adonisjs-request-deduplication')
@@ -19,14 +20,9 @@ if (
 
   Database.prototype.prepare = function (sql, ...args) {
     if (typeof sql === 'string' && /create\s+table\s+["'`]?request_receipts\b/i.test(sql)) {
+      console.log('INSTALLED_FIXTURE_STDOUT_CANARY', ...fixtureCanaries)
+      console.error('INSTALLED_FIXTURE_STDERR_CANARY', ...fixtureCanaries)
       writeFileSync(process.env.FAULT_MARKER_PATH, 'sqlite-migration-fault-preload-v1')
-      const canaries = [
-        process.env.FAULT_DIAGNOSTIC_PASSWORD,
-        process.env.DATABASE_URL,
-        process.env.CI_TEST_TOKEN,
-      ]
-      console.log('INSTALLED_FIXTURE_STDOUT_CANARY', ...canaries)
-      console.error('INSTALLED_FIXTURE_STDERR_CANARY', ...canaries)
       setInterval(() => {}, 1_000)
       const exitWatchdog = setTimeout(() => process.exit(97), 5_000)
       exitWatchdog.unref()

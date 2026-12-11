@@ -3,13 +3,11 @@ import { mkdtemp, readFile, readdir, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
+import { fixtureCanaries } from '../tests/tooling/consumer_failure_canaries.ts'
 import { repoRoot } from './helpers/consumer/settings.ts'
 
 const faultPreload = new URL('../tests/tooling/sqlite_migration_fault_preload.mjs', import.meta.url)
   .href
-const password = 'synthetic-diagnostic-password'
-const connectionString = 'postgresql://fixture:synthetic-password@localhost/fixture'
-const token = 'synthetic-diagnostic-token'
 
 function runConsumerGate(environment: NodeJS.ProcessEnv) {
   return new Promise<{ code: number | string | null; stdout: string; stderr: string }>(
@@ -34,17 +32,12 @@ try {
     ...process.env,
     TMPDIR: temporaryDirectory,
     NODE_OPTIONS: nodeOptions,
-    FAULT_DIAGNOSTIC_PASSWORD: password,
-    DATABASE_URL: connectionString,
-    CI_TEST_TOKEN: token,
     FAULT_MARKER_PATH: faultMarker,
   })
 
   if (result.code !== 1) throw new Error('Installed-consumer gate did not exit with status 1.')
   for (const canary of [
-    password,
-    connectionString,
-    token,
+    ...fixtureCanaries,
     'INSTALLED_FIXTURE_STDOUT_CANARY',
     'INSTALLED_FIXTURE_STDERR_CANARY',
     'injected installed SQLite migration fault',
