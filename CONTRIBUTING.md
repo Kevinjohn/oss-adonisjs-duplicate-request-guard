@@ -75,6 +75,11 @@ authored Markdown to tracked files such as the [API overview](docs/reference/api
 sources or documentation tooling change. With `--static`, it still checks source Markdown and
 reports the site build as skipped.
 
+The docs workflow builds and uploads the site on pull requests. It deploys to GitHub Pages after
+successful builds from pushes to `main` and manual runs on `main`. For the first deployment, set
+the repository's **Settings → Pages → Source** to **GitHub Actions**. The build artifact is rooted
+at `docs/.vitepress/dist/` and served under `/oss-adonisjs-duplicate-request-guard/`.
+
 ## Code of conduct
 
 Everyone taking part in this project follows the [code of conduct](CODE_OF_CONDUCT.md).

@@ -907,11 +907,11 @@ class RequestDeduplicator {
 
   /**
    * Deletes completed receipts last updated strictly before `olderThan` and returns how many it
-   * deleted. Owns its transactions: it deletes in batches of up to 1,000 receipts, each in its own
-   * transaction, and pauses between batches so other writers can take the SQLite lock. When a
-   * later batch fails, earlier batches stay deleted; every deleted receipt was eligible, so call it
-   * again to delete the rest. The same identity can run again after pruning, so keep receipts for
-   * at least as long as clients may retry.
+   * deleted. PostgreSQL deletes up to 1,000 receipts per batch. SQLite selects up to 1,000 IDs per
+   * batch and can delete more rows when eligible IDs repeat or are `NULL`. Each batch commits and
+   * pauses before starting the next one. When a later batch fails, earlier batches stay deleted.
+   * Call it again to delete the rest. The same identity can run again after pruning, so keep
+   * receipts for at least as long as clients may retry.
    *
    * It refuses any transaction client, including the one `db.connection()` returns under Lucid's
    * global test transaction. Isolate tests that call it with `truncate()` or `migrate()` instead.

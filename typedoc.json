@@ -15,7 +15,7 @@
     "notExported": true,
     "invalidLink": true,
     "rewrittenLink": true,
-    "notDocumented": false,
+    "notDocumented": true,
     "unusedMergeModuleWith": true
   },
   "intentionallyNotExported": ["src/types.ts:OperationCallbacks", "src/types.ts:ReplayPolicy"],

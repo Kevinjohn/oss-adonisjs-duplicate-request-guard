@@ -7,6 +7,7 @@ with `better-sqlite3` and PostgreSQL 16 with `pg`.
 
 - [Getting started](guide/getting-started.md): install the release and publish the receipt migration.
 - [Transactions and retries](guide/transactions.md): choose `execute` or `executeIn` and handle retries.
+- [Prune expired receipts](recipes/prune-receipts.md): schedule retention without interrupting supported retries.
 - [Receipt lifecycle](reference/): schema, replay rules, limits and maintenance.
 - [Operation contract](reference/operation-contract.md): callbacks, authorization and exact replay policy.
 - [Error reference](reference/errors.md): package error codes and their failure conditions.

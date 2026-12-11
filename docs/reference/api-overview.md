@@ -1,5 +1,8 @@
 # API overview
 
+Browse the [generated TypeScript API](https://kevinjohn.github.io/oss-adonisjs-duplicate-request-guard/reference/api/)
+on the documentation site.
+
 - The [package entry point](../../index.ts) lists the root exports. The [request deduplicator](../../src/receipts.ts)
   implements execution, caller transactions, receipt pruning and recovery.
 - The [configuration hook](../../configure.ts) publishes the request receipts migration.
