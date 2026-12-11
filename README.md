@@ -13,7 +13,7 @@ mutating request once, and replay the result under the operation's visibility po
 double-click or network retry sends the same request again.
 
 [Documentation site](https://kevinjohn.github.io/oss-adonisjs-duplicate-request-guard/) ·
-[Documentation on GitHub](docs/README.md)
+[Documentation on GitHub](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/main/docs/README.md)
 
 Most idempotency middleware stores keys in Redis or a separate table outside the database
 transaction — which leaves a gap where the write commits but the receipt does not (or vice versa).
