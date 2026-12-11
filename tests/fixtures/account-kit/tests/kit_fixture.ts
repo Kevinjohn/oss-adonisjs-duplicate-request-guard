@@ -78,6 +78,10 @@ export interface KitFixture {
 /**
  * A real AdonisJS app with Lucid, the limiter and the installed Account Kit package, after
  * `node ace configure` for the Kit and for this package, with all migrations run.
+ *
+ * Account Kit release v0.17.3 (commit 1057020503e4035a7d70e6318c05027206b6a120).
+ * Archive: https://github.com/Kevinjohn/oss-adonisjs-account-kit/releases/download/v0.17.3/kevinjohn-adonisjs-account-kit-0.17.3.tgz
+ * SHA-256: 9632f37530137c0024e38f1437eb52630038aa39c38d8b54c296116b19111d15
  */
 export async function bootKit(
   options: { appMigration?: string; parent?: string } = {}

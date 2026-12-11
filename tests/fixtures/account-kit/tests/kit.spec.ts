@@ -11,6 +11,9 @@ const { requestDeduplicator, RECEIPTS_TABLE } = fixturePackage
 
 const makeBusyError = () => Object.assign(new Error('simulated busy'), { code: 'SQLITE_BUSY' })
 
+// Account Kit release v0.17.3 (commit 1057020503e4035a7d70e6318c05027206b6a120).
+// Archive: https://github.com/Kevinjohn/oss-adonisjs-account-kit/releases/download/v0.17.3/kevinjohn-adonisjs-account-kit-0.17.3.tgz
+// SHA-256: 9632f37530137c0024e38f1437eb52630038aa39c38d8b54c296116b19111d15
 test.group('executeIn inside Account Kit authentication.withCurrent', (group) => {
   let fixture: KitFixture
   let users = 0
@@ -32,6 +35,10 @@ test.group('executeIn inside Account Kit authentication.withCurrent', (group) =>
     const token = `p${sequenceNumber}`
     await fixture.db.table('proofs').insert({ token, user_id: credential.userId })
     const { operation, calls, hooks } = makeNoteOperation()
+    // Account Kit's managed proof inspect, complete, and invitation accept POSTs read bearer
+    // tokens from the body. Passing request.body() as the guard payload would hash that token
+    // into the receipt. Leave those routes unwrapped, or exclude the token from the payload
+    // and authorize each replay explicitly.
     const command = {
       actorId: credential.userId,
       scopeId: 's1',
