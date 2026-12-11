@@ -1,8 +1,7 @@
 # Request Deduplication
 
-Transactional request deduplication for AdonisJS 7 and Lucid 22 on SQLite and PostgreSQL. The
-current release supports SQLite; PostgreSQL support is part of the unreleased candidate. This guide covers
-installation, operation callbacks, receipt transactions, replay visibility, maintenance and errors.
+Transactional request deduplication for AdonisJS 7 and Lucid 22. Version 0.11.0 supports SQLite
+with `better-sqlite3` and PostgreSQL 16 with `pg`.
 
 ## Start here
 
@@ -16,6 +15,7 @@ installation, operation callbacks, receipt transactions, replay visibility, main
 ## Project files
 
 - [README](../README.md)
+- [User story catalogue](../user-stories/README.md)
 - [Changelog](../CHANGELOG.md)
 - [Security policy](../SECURITY.md)
 - [Contributing](../CONTRIBUTING.md)

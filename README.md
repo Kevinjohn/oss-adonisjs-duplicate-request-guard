@@ -75,11 +75,14 @@ Redacted results must fit the same result limit.
 
 ## Usage
 
+This example uses an application-generated UUID as `notes.id` on either database.
+
 ```ts
+import { randomUUID } from 'node:crypto'
 import db from '@adonisjs/lucid/services/db'
 import { requestDeduplicator, type Operation } from '@kevinjohn/adonisjs-request-deduplication'
 
-const createNote: Operation<{ body: string }, undefined, { noteId: number }> = {
+const createNote: Operation<{ body: string }, undefined, { noteId: string }> = {
   name: 'notes.create',
   replayVisibility: 'covered-by-access',
   authorizeAccess: async ({ trx, actorId }) => {
@@ -87,7 +90,8 @@ const createNote: Operation<{ body: string }, undefined, { noteId: number }> = {
     if (!user) throw new Error('User no longer exists')
   },
   work: async ({ trx, actorId, payload }) => {
-    const [noteId] = await trx.table('notes').insert({ user_id: actorId, body: payload.body })
+    const noteId = randomUUID()
+    await trx.table('notes').insert({ id: noteId, user_id: actorId, body: payload.body })
     return { noteId }
   },
 }
@@ -182,10 +186,11 @@ schema needs no new migration.
   connection, and again after reopening one. Otherwise the check runs at the first deduplicated
   call.
 - **Prune old receipts.** Schedule `requestDeduplicator.pruneReceipts(db.connection(), { olderThan })`
-  once clients will no longer retry. Pruning applies to completed receipts. It deletes in batches
-  of up to 1,000 receipts, each in its own transaction, and pauses between batches so other
-  writers can proceed. PostgreSQL reports `E_RECEIPT_SCHEMA` when consecutive batches delete
-  nothing and eligible receipts remain. If a batch fails, earlier batches stay deleted.
+  once clients will no longer retry. Pruning applies to completed receipts and commits each batch
+  before pausing for other work. PostgreSQL deletes up to 1,000 rows per batch and reports
+  `E_RECEIPT_SCHEMA` when consecutive batches delete nothing while eligible rows remain. SQLite
+  selects up to 1,000 IDs per batch and can delete more rows when IDs repeat or are `NULL`. If a
+  batch fails, earlier batches stay deleted.
 
 ### Recover an orphaned pending receipt
 
@@ -208,7 +213,7 @@ recovery, the next matching request can run the operation again.
 
 Import `errors` (or named constructors) from `@kevinjohn/adonisjs-request-deduplication`:
 `E_DUPLICATE_REQUEST_CONFLICT` (409), `E_DUPLICATE_REQUEST_IN_PROGRESS` (409 for a matching
-unfinished receipt, such as re-entry from an operation callback), `E_RECEIPT_RETRY` (409 when
+`pending` receipt, such as re-entry from an operation callback), `E_RECEIPT_RETRY` (409 when
 PostgreSQL cannot settle a reservation after a competing receipt changes; retry with the same
 identity), `E_INVALID_COMMAND_VALUE` (400), `E_CONCURRENT_OPERATION`, `E_UNAWAITED_NESTED_OPERATION`,
 `E_INVALID_COMMAND_RESULT`, `E_RECEIPT_NOT_PENDING`, `E_RECEIPT_SCHEMA`, `E_TRANSACTION_LOST` (500).

@@ -6,7 +6,8 @@ rejected. The package is a pre-release installed from GitHub releases, not npm.
 
 ## Install and configure
 
-Install the release archive and register the Ace configure command:
+Install the release archive and run Ace configure with `@adonisjs/assembler ^8.0.0` available as a
+host dev dependency:
 
 ```sh
 pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.11.0/kevinjohn-adonisjs-request-deduplication-0.11.0.tgz
@@ -32,9 +33,11 @@ partitions satisfy the required constraints and index checks. Pause guarded traf
 maintenance and drain open transactions before changing receipt storage or its schema. Resume
 after the migration completes.
 
-When upgrading an older PostgreSQL table created with `varchar(255)` columns, convert all four
-identity columns before using identities over 255 characters or configuring a byte limit above 255.
-Run this in a Lucid migration; PostgreSQL rebuilds the affected indexes during the type changes:
+For an older PostgreSQL table with `varchar(255)` identity columns, convert all four columns
+before using the default `maxIdentityBytes` of 1,024. The guard compares the configured byte
+limit with column capacity even for short input. An explicit limit of 255 bytes or less can fit
+those columns while you prepare the upgrade. Run the change in a Lucid migration. PostgreSQL
+rebuilds the affected indexes during the type changes.
 
 ```ts
 await this.db.rawQuery(`
@@ -49,14 +52,15 @@ await this.db.rawQuery(`
 ## Define an operation
 
 Each operation has a stable name, access check, write callback and exactly one replay visibility
-policy. The example uses the simpler policy: current access permits reading the complete stored
-result.
+policy. This example assumes that a current actor can read the stored ID of a note they created.
+It uses an application-generated UUID as `notes.id` on either database.
 
 ```ts
+import { randomUUID } from 'node:crypto'
 import db from '@adonisjs/lucid/services/db'
 import { requestDeduplicator, type Operation } from '@kevinjohn/adonisjs-request-deduplication'
 
-const createNote: Operation<{ body: string }, undefined, { noteId: number }> = {
+const createNote: Operation<{ body: string }, undefined, { noteId: string }> = {
   name: 'notes.create',
   replayVisibility: 'covered-by-access',
   authorizeAccess: async ({ trx, actorId }) => {
@@ -64,7 +68,8 @@ const createNote: Operation<{ body: string }, undefined, { noteId: number }> = {
     if (!user) throw new Error('User no longer exists')
   },
   work: async ({ trx, actorId, payload }) => {
-    const [noteId] = await trx.table('notes').insert({ user_id: actorId, body: payload.body })
+    const noteId = randomUUID()
+    await trx.table('notes').insert({ id: noteId, user_id: actorId, body: payload.body })
     return { noteId }
   },
 }
