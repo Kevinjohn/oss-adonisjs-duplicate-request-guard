@@ -10,7 +10,7 @@ Install the release archive and run Ace configure with `@adonisjs/assembler ^8.0
 host dev dependency:
 
 ```sh
-pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.11.0/kevinjohn-adonisjs-request-deduplication-0.11.0.tgz
+pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.11.1/kevinjohn-adonisjs-request-deduplication-0.11.1.tgz
 node ace configure @kevinjohn/adonisjs-request-deduplication
 ```
 

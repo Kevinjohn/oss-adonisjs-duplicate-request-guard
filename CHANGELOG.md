@@ -2,9 +2,16 @@
 
 ## Unreleased
 
+## 0.11.1 - 2026-12-11
+
 ### Added
 
-- Publish the guides, receipt-pruning recipe and generated TypeScript API on GitHub Pages.
+- Publish the guides, receipt-pruning recipe and generated TypeScript API on GitHub Pages; add
+  TSDoc for the package root and public API.
+
+### Changed
+
+- Clarify SQLite receipt-pruning batch behavior and format the public callback type conditional.
 
 ## 0.11.0 - 2026-12-10
 
