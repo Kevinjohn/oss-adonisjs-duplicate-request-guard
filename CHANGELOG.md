@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Publish the guides, receipt-pruning recipe and generated TypeScript API on GitHub Pages.
+
 ## 0.11.0 - 2026-12-10
 
 ### Added

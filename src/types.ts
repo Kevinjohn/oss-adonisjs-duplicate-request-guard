@@ -96,8 +96,14 @@ export type Operation<Payload, Authorization, Result> = OperationCallbacks<
 > &
   ReplayPolicy<Payload, Result> &
   (undefined extends Authorization
-    ? { parseAuthorization?(raw: unknown): Authorization }
-    : { parseAuthorization(raw: unknown): Authorization })
+    ? {
+        /** Optionally parse opaque client authorisation on a fresh reservation. */
+        parseAuthorization?(raw: unknown): Authorization
+      }
+    : {
+        /** Parse opaque client authorisation on a fresh reservation. */
+        parseAuthorization(raw: unknown): Authorization
+      })
 
 /**
  * The input to `execute` (owns its transaction) or `executeIn` (host transaction).

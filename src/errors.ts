@@ -120,6 +120,7 @@ export class ReceiptRetryException extends Exception {
   static message = 'Receipt changed during reservation; retry the command with the same identity'
 }
 
+/** Retry the same request identity after PostgreSQL receipt arbitration cannot settle. */
 export const E_RECEIPT_RETRY = ReceiptRetryException
 
 /** A persisted receipt contains an unknown lifecycle state. */
