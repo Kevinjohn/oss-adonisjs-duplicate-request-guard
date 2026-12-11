@@ -17,6 +17,7 @@ on:
       - 'stubs/**'
       - 'tests/**'
       - 'bin/test_consumer.ts'
+      - 'bin/test_consumer_failure.ts'
       - 'bin/helpers/consumer/**'
       - bin/account_kit_integration.sh
       - bin/test.ts
@@ -95,3 +96,6 @@ jobs:
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:consumer --profile=${{ matrix.profile }} --database=${{ matrix.database }}
+      - name: Verify installed-consumer failure reporting
+        if: matrix.profile == 'floor' && matrix.database == 'sqlite'
+        run: node --import=@poppinss/ts-exec --enable-source-maps bin/test_consumer_failure.ts

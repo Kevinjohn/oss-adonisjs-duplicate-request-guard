@@ -2,15 +2,20 @@
 
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { parseConsumerArguments, type Profile } from './helpers/consumer/arguments.ts'
+import { parseConsumerArguments } from './helpers/consumer/arguments.ts'
 import { runConsumerApp } from './helpers/consumer/consumer_app.ts'
-import { reportConsumerFailure, runConsumerCheck } from './helpers/consumer/diagnostics.ts'
+import {
+  type ConsumerPhase,
+  reportConsumerFailure,
+  runConsumerCheck,
+} from './helpers/consumer/diagnostics.ts'
 import {
   installConsumerSignals,
   interruptionExitCode,
   runCommand,
 } from './helpers/consumer/harness.ts'
 import { withManagedPostgres } from './helpers/consumer/managed_postgres.ts'
+import { ConsumerProfileError } from './helpers/consumer/profile_error.ts'
 import {
   externalPostgres,
   makeManagedPostgresOptions,
@@ -39,8 +44,7 @@ async function packCandidate() {
   })
 }
 
-let phase = 'candidate package build'
-let activeProfile: Profile | undefined
+let phase: ConsumerPhase = 'candidate package build'
 installConsumerSignals()
 let profiles: ReturnType<typeof parseConsumerArguments>['profiles'] = []
 let databases: ReturnType<typeof parseConsumerArguments>['databases'] = []
@@ -53,18 +57,20 @@ try {
   const archive = await packCandidate()
   const runProfiles = async (environment?: NodeJS.ProcessEnv) => {
     for (const profile of profiles) {
-      activeProfile = profile
       phase = `${profile} installed consumer`
-      const result = await runConsumerApp(
-        archive,
-        profile,
-        environment,
-        !externalPostgres ? environment?.DB_PASSWORD : undefined
-      )
-      console.log(`Installed-consumer gate passed (${profile}: ${databases.join(', ')})`)
-      console.log(`Installed version: ${result.version}`)
+      try {
+        const result = await runConsumerApp(
+          archive,
+          profile,
+          environment,
+          !externalPostgres ? environment?.DB_PASSWORD : undefined
+        )
+        console.log(`Installed-consumer gate passed (${profile}: ${databases.join(', ')})`)
+        console.log(`Installed version: ${result.version}`)
+      } catch (error) {
+        throw new ConsumerProfileError(profile, error)
+      }
     }
-    activeProfile = undefined
   }
   if (!databases.includes('pg')) await runProfiles()
   else if (externalPostgres) await runProfiles(process.env)
@@ -83,7 +89,7 @@ try {
   reportConsumerFailure(
     phase,
     error,
-    activeProfile ?? (profiles.length === 1 ? profiles[0] : undefined),
+    phase === 'candidate package build' && profiles.length === 1 ? profiles[0] : undefined,
     databases.length === 1 ? databases[0] : undefined
   )
   process.exitCode = 1

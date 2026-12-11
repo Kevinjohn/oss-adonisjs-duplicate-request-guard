@@ -97,7 +97,9 @@ export function interruptionExitCode() {
 
 /** Abort readiness polling after a signal while leaving the caller's cleanup path available. */
 export function throwIfInterrupted() {
-  if (interruptedBy) throw new Error(`Consumer gate interrupted by ${interruptedBy}`)
+  if (interruptedBy) {
+    throw new ConsumerCommandError({ status: null, signal: interruptedBy }, 'interrupted')
+  }
 }
 
 export type CommandOptions = {
@@ -121,17 +123,27 @@ export type CommandOutcome = {
   cleanupError?: unknown
 }
 
+type CommandStopReason = 'deadline expired' | 'stdout limit exceeded' | 'interrupted'
+type CommandExit = Pick<CommandOutcome, 'status' | 'signal'>
+
 /** An outcome that is safe to log without the command, arguments, or underlying error. */
 export class ConsumerCommandError extends Error {
+  readonly status: number | null
+
   constructor(
-    readonly status: number | null,
-    signal: NodeJS.Signals | null,
-    reason?: 'timeout or output limit' | 'could not confirm process-group cleanup'
+    { status, signal }: CommandExit,
+    readonly reason?: CommandStopReason,
+    readonly cleanupFailed = false
   ) {
-    super(
-      reason ??
-        (status !== null ? `exit ${status}` : signal ? `signal ${signal}` : 'could not start')
-    )
+    const outcome = status !== null ? `exit ${status}` : signal && `signal ${signal}`
+    const details = [reason, cleanupFailed && 'could not confirm process-group cleanup', outcome]
+    super(details.filter(Boolean).join(', ') || 'could not start')
+    this.status = status
+  }
+
+  /** Only a regular subprocess exit can carry a fixture check code. */
+  get normalExitCode() {
+    return this.reason || this.cleanupFailed ? null : this.status
   }
 }
 
@@ -146,11 +158,8 @@ export async function runCommandOutcome({
   terminationGraceMs = 5_000,
   captureStderr = false,
 }: CommandOptions): Promise<CommandOutcome> {
-  const stopIfInterrupted = () => {
-    if (interruptedBy && !cleanup) throw new ConsumerCommandError(null, interruptedBy)
-  }
-  stopIfInterrupted()
-  let timedOut = false
+  if (!cleanup) throwIfInterrupted()
+  let stopReason: CommandStopReason | undefined
   const result = await new Promise<CommandOutcome>((resolve) => {
     const child = spawn(command, args, {
       cwd,
@@ -165,7 +174,7 @@ export async function runCommandOutcome({
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       outputSize += Buffer.byteLength(chunk)
       if (outputSize > 16 * 1024 * 1024) {
-        timedOut = true
+        stopReason ??= 'stdout limit exceeded'
         void terminateChild(child, terminationGraceMs)
       } else stdout += chunk
     })
@@ -175,7 +184,7 @@ export async function runCommandOutcome({
       })
     } else child.stderr.resume()
     const timer = setTimeout(() => {
-      timedOut = true
+      stopReason ??= 'deadline expired'
       void terminateChild(child, terminationGraceMs)
     }, timeoutMs)
     let settled = false
@@ -208,12 +217,9 @@ export async function runCommandOutcome({
       )
     })
   })
-  if (result.cleanupError) {
-    throw new ConsumerCommandError(null, null, 'could not confirm process-group cleanup')
-  }
-  stopIfInterrupted()
-  if (timedOut) {
-    throw new ConsumerCommandError(null, null, 'timeout or output limit')
+  if (interruptedBy && !cleanup) stopReason ??= 'interrupted'
+  if (result.cleanupError || stopReason) {
+    throw new ConsumerCommandError(result, stopReason, Boolean(result.cleanupError))
   }
   return result
 }
@@ -222,7 +228,7 @@ export async function runCommandOutcome({
 export async function runCommand(options: CommandOptions): Promise<string> {
   const result = await runCommandOutcome(options)
   if (result.error || result.status !== 0) {
-    throw new ConsumerCommandError(result.status, result.signal)
+    throw new ConsumerCommandError(result)
   }
   return result.stdout
 }

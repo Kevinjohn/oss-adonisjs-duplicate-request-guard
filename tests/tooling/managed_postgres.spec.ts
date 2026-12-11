@@ -1,13 +1,15 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { existsSync, watch } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import { test } from '@japa/runner'
 import { repoRoot } from '../../bin/helpers/consumer/settings.ts'
 
 const marker = (directory: string, name: string) => join(directory, name)
+const execFileAsync = promisify(execFile)
 
 test('an interrupted Docker create is found by invocation owner and removed', async ({
   assert,
@@ -174,4 +176,106 @@ try {
     }
   )
   assert.equal(exit.code, 0)
+})
+
+async function runManagedFailureProbe(fault: 'readiness' | 'cleanup') {
+  const directory = await mkdtemp(join(tmpdir(), 'dedup-managed-pg-diagnostics-'))
+  const fakeBin = join(directory, 'bin')
+  const dockerScript = join(fakeBin, 'docker')
+  const script = `
+import { promises } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { basename, dirname } from 'node:path'
+const fault = process.env.MANAGED_PG_FAULT
+if (fault === 'cleanup') {
+  const remove = promises.rm
+  promises.rm = (path, options) => {
+    if (dirname(path) === process.env.TMPDIR && basename(path).startsWith('request-dedup-pg-env-')) {
+      return Promise.reject(new Error('private credential path'))
+    }
+    return remove(path, options)
+  }
+  syncBuiltinESMExports()
+}
+const { withManagedPostgres } = await import('./bin/helpers/consumer/managed_postgres.ts')
+const { ConsumerCheckError, reportConsumerFailure } =
+  await import('./bin/helpers/consumer/diagnostics.ts')
+const { ConsumerProfileError } = await import('./bin/helpers/consumer/profile_error.ts')
+if (fault === 'readiness') {
+  const started = Date.now()
+  let tick = 0
+  Date.now = () => started + tick++ * 16_000
+}
+try {
+  await withManagedPostgres(
+    { containerName: 'dedup-diagnostics-test', port: '55451', user: 'test', database: 'test' },
+    async () => {
+      if (fault === 'cleanup') {
+        throw new ConsumerProfileError('floor', new ConsumerCheckError('verify receipt replay', 'sqlite'))
+      }
+    }
+  )
+  throw new Error('Expected the managed PostgreSQL probe to fail')
+} catch (error) {
+  reportConsumerFailure(
+    fault === 'readiness' ? 'managed PostgreSQL startup' : 'floor installed consumer',
+    error
+  )
+}
+`
+  try {
+    await mkdir(fakeBin)
+    await writeFile(
+      dockerScript,
+      `#!/bin/sh
+case "$1/$2" in
+  container/create) printf '%s\n' abcdef012345 ;;
+  container/rm) [ "$MANAGED_PG_FAULT" != cleanup ] || exit 19 ;;
+  exec/*)
+    case "$3" in
+      pg_isready) [ "$MANAGED_PG_FAULT" != readiness ] || exit 126 ;;
+      postgres) printf '%s\n' 'postgres (PostgreSQL) 16.15' ;;
+      *) exit 99 ;;
+    esac ;;
+  container/ls|container/start|image/inspect) ;;
+  *) exit 99 ;;
+esac
+`,
+      { mode: 0o700 }
+    )
+    return await execFileAsync(
+      process.execPath,
+      ['--import=@poppinss/ts-exec', '--input-type=module', '-e', script],
+      {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ''}`,
+          TMPDIR: directory,
+          MANAGED_PG_FAULT: fault,
+        },
+        timeout: 5_000,
+      }
+    )
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+test('the readiness deadline reports the last PostgreSQL probe exit', async ({ assert }) => {
+  const { stderr } = await runManagedFailureProbe('readiness')
+  assert.equal(
+    stderr.trim(),
+    'Installed-consumer gate failed during managed PostgreSQL startup: PostgreSQL 16 readiness deadline expired (database=pg); exit 126'
+  )
+})
+
+test('shared PostgreSQL cleanup failures keep their own context beside a profile failure', async ({
+  assert,
+}) => {
+  const { stderr } = await runManagedFailureProbe('cleanup')
+  assert.equal(
+    stderr.trim(),
+    'Installed-consumer gate failed during floor installed consumer: verify receipt replay (profile=floor, database=sqlite) | remove owned PostgreSQL container (database=pg); exit 19 | remove PostgreSQL credential directory (database=pg)'
+  )
 })

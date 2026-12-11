@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { ConsumerUsageError } from './arguments.ts'
 import { repoRoot } from './settings.ts'
 import { ConsumerCommandError, runCommandOutcome, throwIfInterrupted } from './harness.ts'
-import { ConsumerCheckError, runConsumerCheck } from './diagnostics.ts'
+import { type ConsumerCheck, ConsumerCheckError, runConsumerCheck } from './diagnostics.ts'
 
 const image = 'postgres:16'
 const ownerLabel = 'org.kevinjohn.request-dedup.consumer'
@@ -18,7 +18,12 @@ type ManagedPostgresOptions = {
   database: string
 }
 
-async function runDocker(action: string, args: string[], timeoutMs: number, cleanup = false) {
+async function runDocker(
+  action: ConsumerCheck,
+  args: string[],
+  timeoutMs: number,
+  cleanup = false
+) {
   return runConsumerCheck(
     action,
     () =>
@@ -34,13 +39,12 @@ async function runDocker(action: string, args: string[], timeoutMs: number, clea
   )
 }
 
-function requireDockerSuccess(result: Awaited<ReturnType<typeof runDocker>>, action: string) {
+function requireDockerSuccess(
+  result: Awaited<ReturnType<typeof runDocker>>,
+  action: ConsumerCheck
+) {
   if (result.error || result.status !== 0) {
-    throw new ConsumerCheckError(
-      action,
-      'pg',
-      new ConsumerCommandError(result.status, result.signal)
-    )
+    throw new ConsumerCheckError(action, 'pg', new ConsumerCommandError(result))
   }
   return result.stdout.trim()
 }
@@ -81,7 +85,7 @@ async function ensureImage() {
 }
 
 async function runDockerChecked(
-  action: string,
+  action: ConsumerCheck,
   args: string[],
   timeoutMs: number,
   cleanup = false
@@ -132,9 +136,10 @@ async function removeOwnedContainer(containerId: string | undefined, invocationI
 
 async function waitForPostgres(containerId: string, user: string, database: string) {
   const deadline = Date.now() + 30_000
+  let probe: Awaited<ReturnType<typeof runDocker>> | undefined
   while (Date.now() < deadline) {
     throwIfInterrupted()
-    const ready = await runDocker(
+    probe = await runDocker(
       'probe PostgreSQL readiness',
       [
         'exec',
@@ -152,11 +157,15 @@ async function waitForPostgres(containerId: string, user: string, database: stri
       ],
       5_000
     )
-    if (ready.status === 0) break
+    if (probe.status === 0) break
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
   if (Date.now() >= deadline) {
-    throw new ConsumerCheckError('PostgreSQL 16 readiness deadline expired', 'pg')
+    throw new ConsumerCheckError(
+      'PostgreSQL 16 readiness deadline expired',
+      'pg',
+      probe && new ConsumerCommandError(probe)
+    )
   }
 
   const action = 'check managed PostgreSQL server version'
@@ -257,7 +266,11 @@ export async function withManagedPostgres<T>(
     failure = combineFailures(failure, error)
   }
   try {
-    await rm(environmentDirectory, { recursive: true, force: true })
+    await runConsumerCheck(
+      'remove PostgreSQL credential directory',
+      () => rm(environmentDirectory, { recursive: true, force: true }),
+      'pg'
+    )
   } catch (error) {
     failure = combineFailures(failure, error)
   }

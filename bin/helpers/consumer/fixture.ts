@@ -8,12 +8,15 @@
  */
 
 import { copyFile, mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fixtureFiles } from './settings.ts'
 
 /** Copy only the checked-in inputs needed to build the isolated consumer application. */
 export async function copyFixture(source: string, destination: string) {
-  await mkdir(destination, { recursive: true })
-  for (const file of fixtureFiles) await copyFile(join(source, file), join(destination, file))
+  for (const file of fixtureFiles) {
+    const target = join(destination, file)
+    await mkdir(dirname(target), { recursive: true })
+    await copyFile(join(source, file), target)
+  }
   await mkdir(join(destination, 'tmp'), { recursive: true })
 }

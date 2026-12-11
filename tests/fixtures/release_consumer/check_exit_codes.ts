@@ -5,4 +5,5 @@ export const checkExitCodes = {
   'run published migration': 22,
   'verify receipt replay': 23,
   'terminate consumer application': 24,
+  'verify migration in PostgreSQL consumer schema': 25,
 } as const

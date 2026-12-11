@@ -5,10 +5,9 @@ import { join, sep } from 'node:path'
 // @ts-expect-error pg does not bundle declarations in this package's build dependencies.
 import pg from 'pg'
 import { stripVTControlCharacters } from 'node:util'
-import { checkExitCodes } from '../../../tests/fixtures/release_consumer/check_exit_codes.ts'
 import { runConsumerCheck } from './diagnostics.ts'
 import { copyFixture } from './fixture.ts'
-import { ConsumerCommandError, runCommand } from './harness.ts'
+import { runCommand } from './harness.ts'
 import {
   type Database,
   type Profile,
@@ -139,63 +138,19 @@ async function verifyPeerResolution(
   environment: NodeJS.ProcessEnv,
   profile: Profile
 ) {
-  const resolutionCheck = `import assert from 'node:assert/strict'
-import { dirname, join } from 'node:path'
-import { existsSync, realpathSync, readFileSync } from 'node:fs'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-const appContext = new URL('./package.json', import.meta.url)
-const candidateContext = pathToFileURL(realpathSync(fileURLToPath(
-  new URL('./node_modules/${packageName}/package.json', import.meta.url)
-)))
-function packageInfo(context, name) {
-  let directory = dirname(fileURLToPath(import.meta.resolve(name, context)))
-  while (directory !== dirname(directory)) {
-    const manifestPath = join(directory, 'package.json')
-    if (existsSync(manifestPath)) {
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-      if (manifest.name === name) return { version: manifest.version, path: realpathSync(directory) }
-    }
-    directory = dirname(directory)
-  }
-  throw new Error('Package resolution metadata is missing')
-}
-function satisfiesPeer(version, range) {
-  return range.split('||').some((part) => {
-    const match = part.trim().match(/^\\^(\\d+)\\.(\\d+)\\.(\\d+)$/)
-    if (!match) return false
-    const floor = match.slice(1).map(Number)
-    const actual = version.split('.').map(Number)
-    return actual[0] === floor[0] && (actual[1] > floor[1] || (actual[1] === floor[1] && actual[2] >= floor[2]))
-  })
-}
-const candidate = JSON.parse(readFileSync(new URL('./node_modules/${packageName}/package.json', import.meta.url), 'utf8'))
-for (const name of ['@adonisjs/core', '@adonisjs/lucid', 'typescript']) {
-  const app = packageInfo(appContext, name)
-  const peer = packageInfo(candidateContext, name)
-  assert.equal(peer.version, app.version)
-  assert.equal(peer.path, app.path)
-  assert.ok(satisfiesPeer(peer.version, candidate.peerDependencies[name]), name + ' must satisfy the published peer range')
-}
-${
-  profile === 'floor'
-    ? `assert.equal(packageInfo(candidateContext, '@adonisjs/core').version, '7.0.0')
-assert.equal(packageInfo(candidateContext, '@adonisjs/lucid').version, '22.0.0')
-assert.equal(packageInfo(candidateContext, 'typescript').version, '5.9.3')`
-    : `assert.match(packageInfo(candidateContext, 'typescript').version, /^6\\./)`
-}
-assert.throws(() => import.meta.resolve('@adonisjs/assembler', candidateContext), {
-  code: 'ERR_MODULE_NOT_FOUND',
-})
-`
-  await runConsumerCheck('verify installed peer resolution', async () => {
-    await writeFile(join(appRoot, 'verify_resolution.mjs'), resolutionCheck)
-    await runCommand({
+  await runConsumerCheck('verify installed peer resolution', () =>
+    runCommand({
       command: process.execPath,
-      args: ['--experimental-import-meta-resolve', 'verify_resolution.mjs'],
+      args: [
+        '--import=@poppinss/ts-exec',
+        '--experimental-import-meta-resolve',
+        'bin/test.ts',
+        '--peer-resolution',
+      ],
       cwd: appRoot,
-      environment,
+      environment: { ...environment, CONSUMER_PEER_PROFILE: profile },
     })
-  })
+  )
   console.log('Host and candidate peer versions match the declared ranges.')
 
   const compilers = [
@@ -235,17 +190,11 @@ async function verifyConsumerRuntime(
   environment: NodeJS.ProcessEnv
 ) {
   const output = await runConsumerCheck(
-    (error) => {
-      if (error instanceof ConsumerCommandError) {
-        const check = Object.entries(checkExitCodes).find(([, status]) => status === error.status)
-        if (check) return check[0]
-      }
-      return 'run consumer application'
-    },
+    'run consumer application',
     () =>
       runCommand({
         command: process.execPath,
-        args: ['--import=@poppinss/ts-exec', 'consumer.ts', '--diagnostic-exit-codes'],
+        args: ['--import=@poppinss/ts-exec', 'bin/test.ts', '--diagnostic-exit-codes'],
         cwd: appRoot,
         environment,
       }),
@@ -302,25 +251,6 @@ async function runConsumerDatabase(
       )
     }
     await verifyConsumerRuntime(appRoot, database, environment)
-    if (database === 'pg' && schema) {
-      await runConsumerCheck(
-        'verify migration in PostgreSQL consumer schema',
-        async () => {
-          const result = await withPostgresAdmin(environment, (client) =>
-            client.query(
-              'SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2',
-              [schema, 'request_receipts']
-            )
-          )
-          assert.equal(
-            result.rowCount,
-            1,
-            'Expected the consumer migration table in the parent-owned schema'
-          )
-        },
-        database
-      )
-    }
     console.log(`Installed consumer passed (${profile}, ${database})`)
   } catch (error) {
     failure = error
