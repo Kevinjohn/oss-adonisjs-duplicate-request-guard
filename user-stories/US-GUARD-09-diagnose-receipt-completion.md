@@ -6,7 +6,7 @@ As an application operator, I want to inspect a bounded diagnostic when receipt 
 **Access:** Host operator who can set the process environment and read the host's standard error output.
 **Entry:** Start the host with `NODE_DEBUG=request-deduplication:receipts` set in its environment.
 **Documentation:** [Receipt completion error](../docs/reference/errors.md#errors).
-**Source:** [receipt debug channel](../src/debug.ts), [receipt completion](../src/receipts.ts#L204-L234), [completion error](../src/errors.ts#L138-L148).
+**Source:** [receipt debug channel](../src/debug.ts), [receipt completion](../src/receipts.ts#L204-L234), [completion error](../src/errors.ts#L137-L146).
 **Coverage:** [Completion error contract](../tests/receipt_controls.spec.ts#L647), [missing or already completed receipts](../tests/owners.spec.ts#L128).
 
 ## Acceptance criteria
@@ -53,6 +53,6 @@ flowchart TD
     H -->|executeIn| J["Host receives rejection and decides how to end its outer transaction"]
 ```
 
-**Code references:** [debug channel](../src/debug.ts), [completion update and diagnostic](../src/receipts.ts#L204-L234), [fresh work and completion caller](../src/receipts.ts#L755-L776), [operation savepoint and rollback](../src/receipts.ts#L565-L640), [public transaction owners](../src/receipts.ts#L834-L905), [error type](../src/errors.ts#L138-L148).
+**Code references:** [debug channel](../src/debug.ts), [completion update and diagnostic](../src/receipts.ts#L204-L234), [fresh work and completion caller](../src/receipts.ts#L755-L776), [operation savepoint and rollback](../src/receipts.ts#L565-L640), [public transaction owners](../src/receipts.ts#L834-L905), [error type](../src/errors.ts#L137-L146).
 
 See [US-GUARD-01](US-GUARD-01-execute-command.md#code-flow) for managed settlement and [US-GUARD-02](US-GUARD-02-compose-transaction.md#code-flow) for caller-owned outcomes.
