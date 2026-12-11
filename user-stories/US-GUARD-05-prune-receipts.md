@@ -67,4 +67,4 @@ flowchart TD
     F -->|Error| R
 ```
 
-**Code references:** [pruneReceipts](../src/receipts.ts#L928), [PruneOptions](../src/types.ts#L149), [pruning tests](../tests/prune.spec.ts).
+**Code references:** [pruneReceipts](../src/receipts.ts#L928), [PruneOptions](../src/types.ts#L155), [pruning tests](../tests/prune.spec.ts), [maintenance recipe](../docs/recipes/prune-receipts.md).

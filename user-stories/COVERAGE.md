@@ -1,6 +1,6 @@
 # Capability coverage
 
-Each row maps a reachable outcome to its story and its access conditions at the [reviewed source revision](README.md). “New” marks an existing capability given its own story in this refresh. Existing story IDs and paths were retained and reconciled with source.
+Each row maps a reachable outcome to its story and its access conditions at the [reviewed source revision](README.md). All nine story IDs and paths carry forward from the previous full review.
 
 | Story                                                     | Action                                             | Access                                                                                                             | Status   | Catalogue |
 | --------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------- | --------- |
@@ -11,8 +11,8 @@ Each row maps a reachable outcome to its story and its access conditions at the 
 | [US-GUARD-05](US-GUARD-05-prune-receipts.md)              | Remove completed receipts past the retry horizon   | Host operator or scheduler with a supported standalone connection and a chosen cutoff                              | Operator | Existing  |
 | [US-GUARD-06](US-GUARD-06-recover-transaction.md)         | Recover after a transaction ends unexpectedly      | Host transaction owner on a supported SQLite or PostgreSQL connection                                              | Current  | Existing  |
 | [US-GUARD-07](US-GUARD-07-recover-pending-receipt.md)     | Recover an orphaned pending receipt                | Trusted operator, supported standalone connection and confirmed safe retry                                         | Operator | Existing  |
-| [US-GUARD-08](US-GUARD-08-check-connection.md)            | Check a connection before guarded work             | Host code with access to the configured Lucid client                                                               | Operator | New       |
-| [US-GUARD-09](US-GUARD-09-diagnose-receipt-completion.md) | Diagnose a receipt completion failure              | Host operator with control of the process environment and access to stderr                                         | Operator | New       |
+| [US-GUARD-08](US-GUARD-08-check-connection.md)            | Check a connection before guarded work             | Host code with access to the configured Lucid client                                                               | Operator | Existing  |
+| [US-GUARD-09](US-GUARD-09-diagnose-receipt-completion.md) | Diagnose a receipt completion failure              | Host operator with control of the process environment and access to stderr                                         | Operator | Existing  |
 
 The [package entry point](../index.ts) exposes `configure` and `RECEIPTS_TABLE` (US-GUARD-04), plus `requestDeduplicator.execute` (01 and 03), `executeIn` (02, 03 and 06), `pruneReceipts` (05), `recoverPendingReceipt` (07) and `assertSupportedConnection` (08). Operation, identity, replay, result and maintenance types support those actions. The `./types` subpath also exports `ReceiptState`. Named errors and the full `errors` namespace support the listed refusal and recovery outcomes. The `NODE_DEBUG` receipt namespace provides an opt-in completion diagnostic (09).
 

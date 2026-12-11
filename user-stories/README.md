@@ -1,6 +1,6 @@
 # User story catalogue
 
-Reviewed source: `323f0d64f2c5367b96297ce68843231881a1e7b1` (`main`, package v0.11.0). This full refresh reconciles the previous catalogue baseline `87c749f` and the targeted Account Kit follow-up at `5009c4b`. The nine stories cover public execution, installation, connection checking, receipt maintenance and completion diagnostics on SQLite and PostgreSQL. Story status describes availability. Test links identify supporting scenarios.
+Reviewed source: `98ae2489dc1e9bd59494ec73303fc0bd59a6f601` (`main`, package v0.11.0). The full review at `323f0d64` covers nine stories across SQLite and PostgreSQL. This release review checked the source delta, reconciled story references with the published documentation and found no changes to the execution, recovery or maintenance flows. Story status describes availability. Test links identify supporting scenarios.
 
 ## Index
 
