@@ -45,15 +45,16 @@ host, and candidate results do not establish behavior from a released Kit archiv
 
 Run the repository scripts, not the bare tools. They carry the flags used by CI.
 
-| Script              | What it does                                               |
-| ------------------- | ---------------------------------------------------------- |
-| `pnpm format:check` | Checks formatting on tracked files                         |
-| `pnpm lint`         | Runs ESLint with the AdonisJS config (`--max-warnings 0`)  |
-| `pnpm typecheck`    | Runs TypeScript without emitting                           |
-| `pnpm quick:test`   | Runs the Japa test suite                                   |
-| `pnpm test`         | Runs `pnpm quick:test` with coverage thresholds            |
-| `pnpm build`        | Compiles to `build/` and copies stubs                      |
-| `pnpm release`      | Builds, packs, and smoke-tests the release archive locally |
+| Script              | What it does                                                  |
+| ------------------- | ------------------------------------------------------------- |
+| `pnpm format:check` | Checks formatting on tracked files                            |
+| `pnpm lint`         | Runs ESLint with the AdonisJS config (`--max-warnings 0`)     |
+| `pnpm typecheck`    | Runs TypeScript without emitting                              |
+| `pnpm quick:test`   | Runs the Japa test suite                                      |
+| `pnpm test`         | Runs `pnpm quick:test` with coverage thresholds               |
+| `pnpm check`        | Runs formatting, lint, typecheck and the covered SQLite suite |
+| `pnpm build`        | Compiles to `build/` and copies stubs                         |
+| `pnpm release`      | Builds, packs, and smoke-tests the release archive locally    |
 
 ## Documentation
 

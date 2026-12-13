@@ -29,6 +29,7 @@
     "pg:stop": "bash bin/pg.sh stop",
     "test:pg": "bash bin/pg.sh test",
     "test": "c8 pnpm quick:test",
+    "check": "pnpm format:check && pnpm typecheck && pnpm test",
     "check:changed": "node --import=@poppinss/ts-exec --enable-source-maps bin/check_changed.ts",
     "precompile": "pnpm lint",
     "compile": "tsdown && tsc --emitDeclarationOnly --declaration",
