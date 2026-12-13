@@ -5,6 +5,7 @@ import { join, sep } from 'node:path'
 // @ts-expect-error pg does not bundle declarations in this package's build dependencies.
 import pg from 'pg'
 import { stripVTControlCharacters } from 'node:util'
+import { verifyInstalledCandidate, type CandidateArchive } from '../consumer_archive.ts'
 import { runConsumerCheck } from './diagnostics.ts'
 import { copyFixture } from './fixture.ts'
 import { runCommand } from './harness.ts'
@@ -98,13 +99,14 @@ async function installPackedPackage(appRoot: string, archive: string, profile: P
   })
 }
 
-async function inspectInstalledPackage(appRoot: string, archive: string) {
+async function inspectInstalledPackage(appRoot: string, archive: CandidateArchive) {
   const packageRoot = join(appRoot, 'node_modules', packageName)
   const installedPath = await realpath(packageRoot)
   const appModules = await realpath(join(appRoot, 'node_modules'))
   const sourceRoot = await realpath(repoRoot)
   assert.ok(installedPath.startsWith(`${appModules}${sep}`))
   assert.ok(!installedPath.startsWith(`${sourceRoot}${sep}`))
+  await verifyInstalledCandidate(archive, installedPath)
 
   const metadata = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'))
   assert.equal(metadata.name, packageName)
@@ -116,7 +118,7 @@ async function inspectInstalledPackage(appRoot: string, archive: string) {
   const archiveListing = await runConsumerCheck('list packed archive files', () =>
     runCommand({
       command: 'tar',
-      args: ['-tzf', archive],
+      args: ['-tzf', archive.path],
       cwd: appRoot,
     })
   )
@@ -287,7 +289,7 @@ async function runConsumerDatabase(
 }
 
 export async function runConsumerApp(
-  archive: string,
+  archive: CandidateArchive,
   profile: Profile,
   baseEnvironment: NodeJS.ProcessEnv = process.env,
   managedPostgresPassword?: string
@@ -295,7 +297,7 @@ export async function runConsumerApp(
   const appRoot = join(tempRoot, profile)
   await runConsumerCheck('copy consumer fixture', () => copyFixture(fixtureRoot, appRoot))
   await runConsumerCheck('install candidate in consumer', () =>
-    installPackedPackage(appRoot, archive, profile)
+    installPackedPackage(appRoot, archive.path, profile)
   )
   const installed = await runConsumerCheck('verify packed exports and installed package', () =>
     inspectInstalledPackage(appRoot, archive)

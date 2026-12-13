@@ -59,7 +59,12 @@ for (const hash of ['missing', 'failed', 'invalid', 'valid'] as const) {
     await writeFile(join(root, 'stages'), '')
     const child = spawn('/bin/bash', [fileURLToPath(releaseScript)], {
       cwd: root,
-      env: { PATH: commands, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: 'example/repo' },
+      env: {
+        PATH: commands,
+        GITHUB_OUTPUT: output,
+        GITHUB_REPOSITORY: 'example/repo',
+        GITHUB_SHA: 'a'.repeat(40),
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const result = await collectExit(child, await captureChildOutput(child))
@@ -69,7 +74,10 @@ for (const hash of ['missing', 'failed', 'invalid', 'valid'] as const) {
     if (hash === 'valid') {
       assert.equal(result.code, 0, result.text)
       assert.include(await readFile(notes, 'utf8'), `SHA-256: \`${digest}\``)
-      assert.equal(await readFile(output, 'utf8'), 'version=0.1.0\ntarball=package.tgz\n')
+      assert.match(
+        await readFile(output, 'utf8'),
+        /^version=0\.1\.0\ntarball=package\.tgz\nsha256=[a-f0-9]{64}\ncommit=[a-f0-9]{40}\nnotes_sha256=[a-f0-9]{64}\n$/
+      )
     } else {
       assert.equal(result.code, 1, result.text)
       assert.match(result.text, /Could not calculate a valid SHA-256 digest/)
