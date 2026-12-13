@@ -46,7 +46,7 @@ jobs:
           fi
   readiness:
     needs: ci
-    uses: Kevinjohn/oss-adonisjs-code-conventions/.github/workflows/release-gate.yml@0bff80d3dec159c033276a7ab2f7cc910996b41f
+    uses: Kevinjohn/oss-adonisjs-code-conventions/.github/workflows/release-gate.yml@2df53803378ec415d22928db5cf360eab00bbc29
     permissions:
       contents: read
       actions: read
