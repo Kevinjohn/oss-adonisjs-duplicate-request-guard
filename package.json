@@ -5,6 +5,13 @@
   "engines": {
     "node": ">=24.0.0"
   },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^24.0.0",
+      "onFail": "download"
+    }
+  },
   "type": "module",
   "files": [
     "build",
@@ -83,24 +90,24 @@
   "devDependencies": {
     "@adonisjs/assembler": "^8.6.0",
     "@adonisjs/core": "^7.0.1",
-    "@adonisjs/eslint-config": "^3.0.0",
+    "@adonisjs/eslint-config": "^3.1.0",
     "@adonisjs/lucid": "^22.4.2",
-    "@adonisjs/prettier-config": "^1.4.5",
+    "@adonisjs/prettier-config": "^1.5.0",
     "@adonisjs/tsconfig": "^2.0.0",
     "@japa/assert": "^4.2.0",
     "@japa/expect-type": "^2.0.4",
     "@japa/file-system": "^3.0.0",
-    "@japa/runner": "^5.3.0",
+    "@japa/runner": "^5.4.0",
     "@poppinss/ts-exec": "^1.5.2",
     "@types/luxon": "^3.0.0",
     "@types/node": "^24.0.0",
     "better-sqlite3": "^13.0.0",
     "c8": "^12.0.0",
-    "eslint": "^10.16.0",
+    "eslint": "^10.17.0",
     "luxon": "^3.0.0",
     "pg": "^8.0.0",
-    "prettier": "^3.8.1",
-    "tsdown": "^0.23.7",
+    "prettier": "^3.10.3",
+    "tsdown": "^0.23.10",
     "typescript": "^5.9.3",
     "typedoc": "^0.28.20",
     "typedoc-plugin-markdown": "^4.14.1",
@@ -137,7 +144,7 @@
     ]
   },
   "prettier": "@adonisjs/prettier-config",
-  "packageManager": "pnpm@11.23.0",
+  "packageManager": "pnpm@11.29.1",
   "peerDependenciesMeta": {
     "@adonisjs/assembler": {
       "optional": true
