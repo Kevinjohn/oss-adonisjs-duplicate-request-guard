@@ -1,6 +1,6 @@
 # User story catalogue
 
-Reviewed source: `98ae2489dc1e9bd59494ec73303fc0bd59a6f601` (`main`, package v0.11.0). The full review at `323f0d64` covers nine stories across SQLite and PostgreSQL. This release review checked the source delta, reconciled story references with the published documentation and found no changes to the execution, recovery or maintenance flows. Story status describes availability. Test links identify supporting scenarios.
+Reviewed [`main` at `e556159c7fbf29bec5254cb5f3ae58deb465e7b1`](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/commit/e556159c7fbf29bec5254cb5f3ae58deb465e7b1) (v0.11.1) against the previous source review at `98ae248`. All nine stories carry forward across SQLite and PostgreSQL. [Installing receipt storage](US-GUARD-04-operate-receipts.md) covers recovery when publication finishes but the configure lock remains. The [Account Kit fixture](../tests/fixtures/account-kit/package.json) still exercises v0.17.3.
 
 ## Index
 
