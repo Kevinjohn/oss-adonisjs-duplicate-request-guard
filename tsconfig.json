@@ -2,8 +2,7 @@
   "extends": "@adonisjs/tsconfig/tsconfig.package.json",
   "compilerOptions": {
     "rootDir": "./",
-    "outDir": "./build",
-    "rewriteRelativeImportExtensions": true
+    "outDir": "./build"
   },
   "exclude": ["node_modules", "build", "tmp/**", "tests/fixtures/**"]
 }

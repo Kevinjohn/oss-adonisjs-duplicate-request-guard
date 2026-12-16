@@ -14,7 +14,6 @@ export interface DriverConnection {
 export interface KnexQuery {
   __knexUid: string
   sql: string
-  method?: string
   __knexTxId?: string
   queryContext?: unknown
 }
