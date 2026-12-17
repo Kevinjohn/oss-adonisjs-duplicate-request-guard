@@ -6,8 +6,8 @@ As an application operator, I want to prune completed receipts only after client
 **Access:** Host scheduler/operator with a supported better-sqlite3 or PostgreSQL connection and authority to choose retention.
 **Entry:** `requestDeduplicator.pruneReceipts(client, { olderThan })`; no package scheduler or Ace pruning command is provided.
 **Documentation:** [Pruning contract](../README.md#contracts).
-**Source:** [pruneReceipts](../src/receipts.ts#L928).
-**Coverage:** [Prune tests](../tests/prune.spec.ts).
+**Source:** [pruneReceipts](../src/receipts.ts#L929).
+**Coverage:** [Prune tests](../tests/prune.spec.ts), [PostgreSQL cutoff in year 10000](../tests/postgres.spec.ts#L78-L84).
 
 ## Acceptance criteria
 
@@ -67,4 +67,4 @@ flowchart TD
     F -->|Error| R
 ```
 
-**Code references:** [pruneReceipts](../src/receipts.ts#L928), [PruneOptions](../src/types.ts#L155), [pruning tests](../tests/prune.spec.ts), [maintenance recipe](../docs/recipes/prune-receipts.md).
+**Code references:** [pruneReceipts](../src/receipts.ts#L929), [PruneOptions](../src/types.ts#L155), [pruning tests](../tests/prune.spec.ts), [maintenance recipe](../docs/recipes/prune-receipts.md).
