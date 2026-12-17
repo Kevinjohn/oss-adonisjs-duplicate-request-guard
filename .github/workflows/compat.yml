@@ -34,6 +34,7 @@ jobs:
             }')
           pnpm update $PEER_NAMES
           pnpm list --depth 0 $PEER_NAMES
+      - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
       - name: Test source and built guard with Account Kit on latest peers

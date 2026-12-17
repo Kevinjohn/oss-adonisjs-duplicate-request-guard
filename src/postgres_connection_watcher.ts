@@ -418,7 +418,7 @@ export class PostgresConnectionWatcher {
           observation.confirmationInherited = observation.confirmOwner === true
           observation.confirmOwner = true
         }
-        const status = transactionStatus(queryConnection(query) ?? ({} as DriverConnection))
+        const status = transactionStatus(connection ?? ({} as DriverConnection))
         if (
           !('queryContext' in query) &&
           (status === 'T' ||
@@ -427,7 +427,7 @@ export class PostgresConnectionWatcher {
           // Knex sends nested transaction SAVEPOINT/RELEASE commands directly through the
           // driver and emits no query-response event for them. A query error will invalidate
           // this optimistic observation before control returns to the caller.
-          this.#applyCommands(observation, queryConnection(query), commands)
+          this.#applyCommands(observation, connection, commands)
         } else observation.lease = 'unknown'
       }
     })
@@ -499,7 +499,7 @@ export class PostgresConnectionWatcher {
   }
 
   async verifyTransaction(trx: TransactionClientContract, connection: DriverConnection) {
-    let observation = this.#bindings.get(connection)
+    const observation = this.#bindings.get(connection)
     if (!observation || observation.lease === 'lost') return false
     const status = transactionStatus(connection)
     if (status === 'I') {

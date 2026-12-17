@@ -1,4 +1,4 @@
-import { access, readFile } from 'node:fs/promises'
+import { access, readFile, readdir } from 'node:fs/promises'
 import { test } from '@japa/runner'
 
 const packageName = '@kevinjohn/adonisjs-request-deduplication'
@@ -16,6 +16,11 @@ test.group('Package exports', () => {
   })
 
   if (!process.env.TEST_BUILT_EXPORTS) return
+
+  test('build excludes tests and tooling directories', async ({ assert }) => {
+    const entries = await readdir(new URL('../build/', import.meta.url))
+    for (const directory of ['tests', 'bin']) assert.notInclude(entries, directory)
+  })
 
   test('loads each built export and its declaration file', async ({ assert }) => {
     const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
