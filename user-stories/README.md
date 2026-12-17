@@ -1,6 +1,6 @@
 # User story catalogue
 
-Reviewed [`main` at `e556159c7fbf29bec5254cb5f3ae58deb465e7b1`](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/commit/e556159c7fbf29bec5254cb5f3ae58deb465e7b1) (v0.11.1) against the previous source review at `98ae248`. All nine stories carry forward across SQLite and PostgreSQL. [Installing receipt storage](US-GUARD-04-operate-receipts.md) covers recovery when publication finishes but the configure lock remains. The [Account Kit fixture](../tests/fixtures/account-kit/package.json) still exercises v0.17.3.
+Reviewed [`main` at `0ad0d039a9f9afa03acef6d8baa601504671ae35`](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/commit/0ad0d039a9f9afa03acef6d8baa601504671ae35) (v0.11.1) against the [previous source review at `e556159c`](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/commit/e556159c7fbf29bec5254cb5f3ae58deb465e7b1). All nine stories carry forward across SQLite and PostgreSQL. The review covers connection monitoring during [transaction recovery](US-GUARD-06-recover-transaction.md) and [retention cutoffs beyond year 9999](US-GUARD-05-prune-receipts.md). [Installing receipt storage](US-GUARD-04-operate-receipts.md) covers recovery when publication finishes but the configure lock remains. The [Account Kit fixture](../tests/fixtures/account-kit/package.json) still exercises v0.17.3.
 
 ## Index
 

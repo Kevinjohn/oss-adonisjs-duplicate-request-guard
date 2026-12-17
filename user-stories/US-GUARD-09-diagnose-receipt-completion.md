@@ -53,6 +53,6 @@ flowchart TD
     H -->|executeIn| J["Host receives rejection and decides how to end its outer transaction"]
 ```
 
-**Code references:** [debug channel](../src/debug.ts), [completion update and diagnostic](../src/receipts.ts#L204-L234), [fresh work and completion caller](../src/receipts.ts#L755-L776), [operation savepoint and rollback](../src/receipts.ts#L565-L640), [public transaction owners](../src/receipts.ts#L834-L905), [error type](../src/errors.ts#L137-L146).
+**Code references:** [debug channel](../src/debug.ts), [completion update and diagnostic](../src/receipts.ts#L204-L234), [fresh work and completion caller](../src/receipts.ts#L756-L777), [operation savepoint and rollback](../src/receipts.ts#L565-L640), [public transaction owners](../src/receipts.ts#L835-L906), [error type](../src/errors.ts#L137-L146).
 
 See [US-GUARD-01](US-GUARD-01-execute-command.md#code-flow) for managed settlement and [US-GUARD-02](US-GUARD-02-compose-transaction.md#code-flow) for caller-owned outcomes.
