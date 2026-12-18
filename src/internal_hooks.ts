@@ -12,7 +12,7 @@ interface HookScope extends Disposable {
 }
 
 /** Test seams available only to work started inside a live hook scope. */
-export class InternalHooks {
+class InternalHooks {
   #state = new AsyncLocalStorage<{ current: HookState }>()
 
   /** Includes asynchronous descendants until the returned scope is disposed. */

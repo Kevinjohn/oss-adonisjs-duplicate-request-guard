@@ -5,7 +5,7 @@
   "scripts": {
     "smoke": "tsc --noEmit && node --import=@poppinss/ts-exec bin/test.ts"
   },
-  "packageManager": "pnpm@11.23.0",
+  "packageManager": "pnpm@11.29.1",
   "dependencies": {
     "@adonisjs/core": "7.6.0",
     "@adonisjs/lucid": "22.4.2",

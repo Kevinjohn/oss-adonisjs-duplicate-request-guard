@@ -95,7 +95,7 @@ jobs:
           const severe = new Set(['high', 'critical'])
 
           function audit(directory, scope) {
-            const args = ['pnpm@11.23.0', 'audit', '--json', '--audit-level', 'low', ...scope]
+            const args = ['pnpm@11.29.1', 'audit', '--json', '--audit-level', 'low', ...scope]
             const result = spawnSync('corepack', args, { cwd: directory, encoding: 'utf8' })
             if (result.error || ![0, 1].includes(result.status)) {
               throw new Error('pnpm audit did not complete', { cause: result.error })
@@ -112,7 +112,7 @@ jobs:
           }
 
           const key = (advisory) => `${advisory.module_name}:${advisory.github_advisory_id ?? advisory.id}`
-          const lines = ['### Dependency audit (pnpm 11.23.0)', '', `Commit: \`${process.env.GITHUB_SHA}\``, '']
+          const lines = ['### Dependency audit (pnpm 11.29.1)', '', `Commit: \`${process.env.GITHUB_SHA}\``, '']
           let failed = false
           for (const [name, scope] of [['Production', ['--prod']], ['Full', []]]) {
             const advisories = audit(headDirectory, scope)

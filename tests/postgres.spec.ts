@@ -75,6 +75,14 @@ if (postgresEnabled) {
       assert.equal(await code(guard.execute(client, basicOperation, input)), 'E_RECEIPT_SCHEMA')
     })
 
+    test('prunes completed receipts with a cutoff after year 9999', async ({ assert }) => {
+      const { client } = await createPostgresDatabase()
+      await guard.execute(client, basicOperation, makeOperationInput(1))
+      const olderThan = new Date('+010000-01-01T00:00:00.000Z')
+      assert.equal(await guard.pruneReceipts(client, { olderThan }), 1)
+      assert.equal(await countRows(client, 'request_receipts'), 0)
+    })
+
     test('rejects ordinary inherited receipt rows before authorizing a replay', async ({
       assert,
     }) => {

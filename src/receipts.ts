@@ -671,6 +671,7 @@ class RequestDeduplicator {
 
     if (insertedReceipts.length === 0) {
       await this.#assertLive(frame)
+      const postgres = isPostgres(trx)
       const matchingReceipts = await trx
         .from(receiptTableReference(trx, table))
         .select(
@@ -680,11 +681,11 @@ class RequestDeduplicator {
           'state',
           // SQLite TEXT may be UTF-16, so prefilter at twice the UTF-8 limit, then check exact bytes in JS.
           trx.raw(
-            isPostgres(trx)
+            postgres
               ? `CASE WHEN octet_length(pg_catalog.convert_to(result, 'UTF8')) <= ?::bigint THEN result END AS result`
               : `CASE WHEN typeof(result) = 'text' AND length(CAST(result AS BLOB)) <= ?
                   THEN result END AS result`,
-            [isPostgres(trx) ? maxResultBytes : 2 * maxResultBytes]
+            [postgres ? maxResultBytes : 2 * maxResultBytes]
           )
         )
         .whereRaw(`operation${identityCollation(trx)} = ?`, [namespace])
@@ -934,6 +935,7 @@ class RequestDeduplicator {
     this.assertSupportedConnection(client)
     // Throws for an invalid Date, before any query.
     const cutoff = options.olderThan.toISOString()
+    const extendedYear = cutoff.startsWith('+')
     const selectEligible = (
       trx: TransactionClientContract,
       query: DatabaseQueryBuilderContract
@@ -943,7 +945,7 @@ class RequestDeduplicator {
       // Stored timestamps have four-digit years. A year above 9999 is written "+YYYYYY", which sorts
       // before them as text, yet every stored receipt is older. (A year before 0 sorts first and
       // deletes nothing, which is also right.)
-      if (!cutoff.startsWith('+')) void query.where('updated_at', '<', cutoff)
+      if (!extendedYear) void query.where('updated_at', '<', cutoff)
       return query
     }
     let total = 0
@@ -951,8 +953,8 @@ class RequestDeduplicator {
     for (;;) {
       const batch = await this.#withLockedReceipts(client, async (trx, table) => {
         if (isPostgres(trx)) {
-          const cutoffPredicate = cutoff.startsWith('+') ? '' : ' AND updated_at < ?'
-          const bindings = cutoff.startsWith('+') ? [PRUNE_BATCH_SIZE] : [cutoff, PRUNE_BATCH_SIZE]
+          const cutoffPredicate = extendedYear ? '' : ' AND updated_at < ?'
+          const bindings = extendedYear ? [PRUNE_BATCH_SIZE] : [cutoff, PRUNE_BATCH_SIZE]
           const result = (await trx.rawQuery(
             `WITH batch AS (
                SELECT tableoid, ctid FROM ${table}
