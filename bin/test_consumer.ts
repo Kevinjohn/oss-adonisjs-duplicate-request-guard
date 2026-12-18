@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 
-import { mkdir, readdir, rm } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import {
+  suppliedCandidateArchive,
+  writeConsumerEvidence,
+  type CandidateArchive,
+} from './helpers/consumer_archive.ts'
 import { parseConsumerArguments } from './helpers/consumer/arguments.ts'
 import { runConsumerApp } from './helpers/consumer/consumer_app.ts'
 import {
@@ -24,7 +30,13 @@ import {
   tempRoot,
 } from './helpers/consumer/settings.ts'
 
-async function packCandidate() {
+async function packCandidate(): Promise<CandidateArchive> {
+  const sourceManifest = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8')) as {
+    name: string
+    version: string
+  }
+  const supplied = await suppliedCandidateArchive(sourceManifest.name, sourceManifest.version)
+  if (supplied) return supplied
   await runConsumerCheck('build candidate package', () =>
     runCommand({ command: 'pnpm', args: ['build'], cwd: repoRoot })
   )
@@ -40,7 +52,15 @@ async function packCandidate() {
     const archives = entries.filter((name) => name.endsWith('.tgz'))
     if (archives.length !== 1)
       throw new Error(`Expected one package archive; found ${archives.length}`)
-    return join(destination, archives[0])
+    const path = join(destination, archives[0])
+    return {
+      path,
+      sha256: createHash('sha256')
+        .update(await readFile(path))
+        .digest('hex'),
+      name: sourceManifest.name,
+      version: sourceManifest.version,
+    }
   })
 }
 
@@ -67,6 +87,7 @@ try {
         )
         console.log(`Installed-consumer gate passed (${profile}: ${databases.join(', ')})`)
         console.log(`Installed version: ${result.version}`)
+        await writeConsumerEvidence(archive, profile, databases[0] ?? '')
       } catch (error) {
         throw new ConsumerProfileError(profile, error)
       }

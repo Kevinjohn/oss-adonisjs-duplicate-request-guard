@@ -1,6 +1,11 @@
 name: release
 on:
   workflow_dispatch:
+    inputs:
+      readiness_run:
+        description: Code Conventions release-readiness workflow run ID
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -39,42 +44,128 @@ jobs:
             echo "::error::Required checks.yml jobs did not all complete successfully for $GITHUB_SHA."
             exit 1
           fi
-  # Installing and building run dependency code, so they hold a read-only token.
-  package:
+  readiness:
     needs: ci
+    uses: Kevinjohn/oss-adonisjs-code-conventions/.github/workflows/release-gate.yml@2df53803378ec415d22928db5cf360eab00bbc29
+    permissions:
+      contents: read
+      actions: read
+    with:
+      readiness_run: ${{ inputs.readiness_run }}
+    secrets:
+      readiness_token: ${{ secrets.RELEASE_EVIDENCE_READ }}
+  # Builds and consumer checks run with read-only credentials. The readiness job supplies
+  # the archive that passed the independent release gate.
+  package:
+    needs: [ci, readiness]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.check.outputs.version }}
       tarball: ${{ steps.check.outputs.tarball }}
+      sha256: ${{ steps.check.outputs.sha256 }}
+      commit: ${{ steps.check.outputs.commit }}
+      notes_sha256: ${{ steps.check.outputs.notes_sha256 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-candidate
+          path: ${{ runner.temp }}/verified-candidate
+      - name: Verify readiness archive
+        shell: bash
+        env:
+          EXPECTED_TARBALL: ${{ needs.readiness.outputs.tarball }}
+          EXPECTED_SHA256: ${{ needs.readiness.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mapfile -t archives < <(find "$RUNNER_TEMP/verified-candidate" -maxdepth 1 -type f -name '*.tgz' -print)
+          test "${#archives[@]}" -eq 1 || { echo "Expected one verified candidate archive" >&2; exit 1; }
+          archive="${archives[0]}"
+          test "$(basename "$archive")" = "$EXPECTED_TARBALL" || { echo "Readiness archive name mismatch" >&2; exit 1; }
+          [[ "$EXPECTED_SHA256" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Invalid readiness SHA-256" >&2; exit 1; }
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$archive" | sha256sum --check --strict
+          {
+            echo "SUITE_VERIFIED_ARCHIVE=$archive"
+            echo "SUITE_VERIFIED_SHA256=$EXPECTED_SHA256"
+            echo "SUITE_EXPECTED_TARBALL=$EXPECTED_TARBALL"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0, persist-credentials: false }
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - name: Release checks (tag, changelog, build, pack)
+      - name: Release checks (tag, changelog, verified archive, consumer)
         id: check
-        run: pnpm release
-      - uses: actions/upload-artifact@v7
+        run: bash bin/release_check.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release
           path: tmp/release/
           if-no-files-found: error
   # Only this job can write, and it runs no repository or dependency code.
   release:
-    needs: package
+    needs: [package, readiness]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: { name: release, path: tmp/release }
-      - name: Create release
+      - name: Publish and verify release
+        shell: bash
         env:
-          GH_TOKEN: '${{ github.token }}'
-          VERSION: '${{ needs.package.outputs.version }}'
-          TARBALL: '${{ needs.package.outputs.tarball }}'
-        run: gh release create "v$VERSION" "tmp/release/$TARBALL" --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" --title "$VERSION" --notes-file tmp/release/notes.md
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+          TARBALL: ${{ needs.package.outputs.tarball }}
+          SHA256: ${{ needs.package.outputs.sha256 }}
+          COMMIT: ${{ needs.package.outputs.commit }}
+          NOTES_SHA256: ${{ needs.package.outputs.notes_sha256 }}
+          GATE_VERSION: ${{ needs.readiness.outputs.version }}
+          GATE_TARBALL: ${{ needs.readiness.outputs.tarball }}
+          GATE_SHA256: ${{ needs.readiness.outputs.sha256 }}
+          GATE_COMMIT: ${{ needs.readiness.outputs.commit }}
+        run: |
+          set -euo pipefail
+          archive="tmp/release/$TARBALL"
+          notes=tmp/release/notes.md
+          test "$VERSION" = "$GATE_VERSION" || { echo "Version differs from readiness gate" >&2; exit 1; }
+          test "$TARBALL" = "$GATE_TARBALL" || { echo "Archive name differs from readiness gate" >&2; exit 1; }
+          test "$COMMIT" = "$GATE_COMMIT" && test "$COMMIT" = "$GITHUB_SHA" || { echo "Commit differs from readiness gate or release dispatch" >&2; exit 1; }
+          test "$SHA256" = "$GATE_SHA256" || { echo "Archive digest differs from readiness gate" >&2; exit 1; }
+          [[ "$SHA256" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Invalid release archive SHA-256" >&2; exit 1; }
+          [[ "$NOTES_SHA256" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Invalid release notes SHA-256" >&2; exit 1; }
+          test -f "$archive" && test -f "$notes"
+          test "$(basename "$archive")" = "$GATE_TARBALL" || { echo "Downloaded archive name mismatch" >&2; exit 1; }
+          printf '%s  %s\n' "$GATE_SHA256" "$archive" | sha256sum --check --strict
+          printf '%s  %s\n' "$NOTES_SHA256" "$notes" | sha256sum --check --strict
+          checksum_line=$(printf 'SHA-256: `%s`' "$GATE_SHA256")
+          grep -Fx -- "$checksum_line" "$notes"
+          test "$GITHUB_RUN_ATTEMPT" = 1 || { echo "Reruns cannot publish a release; dispatch a fresh release run" >&2; exit 1; }
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          test "$main_sha" = "$GATE_COMMIT" || { echo "main changed after readiness was established" >&2; exit 1; }
+          if ! matching_tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION"); then
+            echo "Could not check whether release tag v$VERSION already exists" >&2
+            exit 1
+          fi
+          if ! tag_exists=$(jq -r --arg tag "refs/tags/v$VERSION" 'if type == "array" then any(.[]; .ref == $tag) else error("expected matching refs array") end' <<< "$matching_tags"); then
+            echo "Could not parse the remote tag lookup response" >&2
+            exit 1
+          fi
+          if [ "$tag_exists" = true ]; then
+            echo "Release tag v$VERSION already exists" >&2
+            exit 1
+          fi
+
+          gh release create "v$VERSION" "$archive" --repo "$GITHUB_REPOSITORY" --prerelease --target "$GATE_COMMIT" --title "$VERSION" --notes-file "$notes"
+          gh api "repos/$GITHUB_REPOSITORY/commits/v$VERSION" --jq .sha | grep -Fx -- "$GATE_COMMIT"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" |
+            jq -e --arg asset "$GATE_TARBALL" --arg digest "sha256:$GATE_SHA256" --arg checksum_line "$checksum_line" '
+              any(.assets[]; .name == $asset and .digest == $digest) and
+              (.body | split("\n") | index($checksum_line) != null)
+            '
