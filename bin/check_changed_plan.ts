@@ -33,7 +33,7 @@ const formatterInputs = [
 
 const isDocumentationInput = (path: string) =>
   path.endsWith('.md') ||
-  /^(docs|\.vitepress|src|stubs|patches)\//.test(path) ||
+  /^(docs|src|stubs|patches)\//.test(path) ||
   [
     ...dependencyFiles,
     'bin/docs_check.ts',

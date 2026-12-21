@@ -18,5 +18,5 @@ with `better-sqlite3` and PostgreSQL 16 with `pg`.
 - [README](../README.md)
 - [User story catalogue](../user-stories/README.md)
 - [Changelog](../CHANGELOG.md)
-- [Security policy](../SECURITY.md)
-- [Contributing](../CONTRIBUTING.md)
+- [Security policy](../.github/SECURITY.md)
+- [Contributing](../.github/CONTRIBUTING.md)

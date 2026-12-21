@@ -239,8 +239,8 @@ pending receipts. The diagnostic uses `updatedRowCount: 2` for any count above o
   documents SQLite writer locking.
 - **Runnable request deduplication example**: [API notes controller](https://github.com/Kevinjohn/oss-adonisjs-starter-examples/blob/v0.21.0/apps/api/app/controllers/notes_controller.ts)
   in [Starter Examples](https://github.com/Kevinjohn/oss-adonisjs-starter-examples).
-- **Project files**: [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md),
-  [SECURITY.md](SECURITY.md).
+- **Project files**: [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](.github/CONTRIBUTING.md),
+  [SECURITY.md](.github/SECURITY.md).
 
 ## License
 

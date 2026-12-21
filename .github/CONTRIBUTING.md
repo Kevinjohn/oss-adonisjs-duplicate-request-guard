@@ -70,7 +70,7 @@ repository root.
 
 Run `pnpm docs:check` immediately after installation. The other documentation commands generate API
 output from source and do not require a package build. Keep generated pages out of Git and link
-authored Markdown to tracked files such as the [API overview](docs/reference/api-overview.md).
+authored Markdown to tracked files such as the [API overview](../docs/reference/api-overview.md).
 
 `pnpm check:changed` selects `docs:check` and `docs:build` when Markdown, site configuration, API
 sources or documentation tooling change. With `--static`, it still checks source Markdown and
@@ -80,10 +80,6 @@ The docs workflow builds and uploads the site on pull requests. It deploys to Gi
 successful builds from pushes to `main` and manual runs on `main`. For the first deployment, set
 the repository's **Settings → Pages → Source** to **GitHub Actions**. The build artifact is rooted
 at `docs/.vitepress/dist/` and served under `/oss-adonisjs-duplicate-request-guard/`.
-
-## Code of conduct
-
-Everyone taking part in this project follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## PostgreSQL integration tests
 
