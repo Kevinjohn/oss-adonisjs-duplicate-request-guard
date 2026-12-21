@@ -3,9 +3,6 @@ import { registerGitHubLinkRewriter, repository } from './github_links.ts'
 import { nav, sidebar } from './navigation.ts'
 
 export default defineConfig({
-  srcDir: 'docs',
-  outDir: 'docs/.vitepress/dist',
-  cacheDir: 'docs/.vitepress/cache',
   title: 'Request Deduplication',
   description:
     'Transactional request deduplication for AdonisJS 7 and Lucid 22 on SQLite and PostgreSQL',
