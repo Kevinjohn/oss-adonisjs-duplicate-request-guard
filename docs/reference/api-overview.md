@@ -11,7 +11,7 @@ on the documentation site.
 - The [exception declarations](../../src/errors.ts) define the constructors available through
   the package's `errors` namespace. The [error reference](errors.md) describes when they are raised.
 
-From the repository root with Node.js 24 and the pinned pnpm version, install the documentation
+From the repository root with Node.js 24 (24.11.1 or later) and the pinned pnpm version, install the documentation
 tools with `pnpm install --frozen-lockfile`. Run `pnpm docs:dev` for a local preview or
 `pnpm docs:build` for the static site. Both commands generate the TypeDoc pages. Open **API** in
 the site navigation to browse them at `/reference/api/` under the site's base path.
