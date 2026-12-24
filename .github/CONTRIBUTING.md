@@ -10,7 +10,7 @@
 
 ## Local setup
 
-You need Node.js 24 and pnpm. The repository pins Node 24 in `.nvmrc`; `better-sqlite3` is compiled
+You need Node.js 24 (24.11.1 or later) and pnpm. The repository pins Node 24 in `.nvmrc`; `better-sqlite3` is compiled
 against it and the tests fail under other versions.
 
 ```sh
@@ -20,7 +20,7 @@ pnpm quick:test
 ```
 
 The standalone install and test suite do not require Account Kit. To run the optional
-Account Kit integration with Node 24 and the pinned pnpm version:
+Account Kit integration with Node.js 24 (24.11.1 or later) and the pinned pnpm version:
 
 ```sh
 bash bin/account_kit_integration.sh
@@ -58,7 +58,7 @@ Run the repository scripts, not the bare tools. They carry the flags used by CI.
 
 ## Documentation
 
-Use Node.js 24 and the pinned pnpm version, then run `pnpm install --frozen-lockfile` from the
+Use Node.js 24 (24.11.1 or later) and the pinned pnpm version, then run `pnpm install --frozen-lockfile` from the
 repository root.
 
 | Script            | What it does                                                                                      |
