@@ -67,7 +67,7 @@ importers:
         specifier: ^3.0.0
         version: 3.7.2
       node:
-        specifier: runtime:^24.0.0
+        specifier: runtime:^24.11.1
         version: runtime:24.24.0
       pg:
         specifier: ^8.0.0

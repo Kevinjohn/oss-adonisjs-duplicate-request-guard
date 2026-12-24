@@ -2,7 +2,7 @@
 
 [![coverage](https://codecov.io/gh/Kevinjohn/oss-adonisjs-duplicate-request-guard/branch/main/graph/badge.svg)](https://app.codecov.io/gh/Kevinjohn/oss-adonisjs-duplicate-request-guard)
 [![checks](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/actions/workflows/checks.yml)
-[![Node.js 24+](https://img.shields.io/badge/node-%3E%3D24-339933)](package.json)
+[![Node.js 24.11.1+](https://img.shields.io/badge/node-%3E%3D24.11.1-339933)](package.json)
 [![AdonisJS 7](https://img.shields.io/badge/AdonisJS-7-5a45ff)](https://adonisjs.com)
 
 > Pre-release (`0.11.2`). Package name: `@kevinjohn/adonisjs-request-deduplication`. Installed from
@@ -38,7 +38,7 @@ application writes, so failed work leaves no receipt behind and retries run clea
 
 ## Install
 
-Requires Node.js 24+, AdonisJS 7 and Lucid 22. Use `better-sqlite3` with `pool.max: 1`, or
+Requires Node.js 24.11.1+, AdonisJS 7 and Lucid 22. Use `better-sqlite3` with `pool.max: 1`, or
 `pg` with PostgreSQL 16 and standard pooling. The commands below install v0.11.2. Ace configure
 requires `@adonisjs/assembler ^8.0.0`
 as a host dev dependency

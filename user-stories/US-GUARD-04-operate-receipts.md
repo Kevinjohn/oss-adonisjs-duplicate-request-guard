@@ -11,7 +11,7 @@ As an application operator, I want to install the package and configure receipt 
 
 ## Acceptance criteria
 
-- Install the archive from GitHub Releases with Node.js 24+, AdonisJS 7, Lucid 22 and `@adonisjs/assembler ^8.0.0` as a host dev dependency. Use `better-sqlite3` with `pool.max: 1`, or `pg` with PostgreSQL 16, standard pooling and `READ COMMITTED`.
+- Install the archive from GitHub Releases with Node.js 24.11.1+, AdonisJS 7, Lucid 22 and `@adonisjs/assembler ^8.0.0` as a host dev dependency. Use `better-sqlite3` with `pool.max: 1`, or `pg` with PostgreSQL 16, standard pooling and `READ COMMITTED`.
 - Configure publishes the receipts migration once. It looks in the migrations directory and every subdirectory below it. An existing regular script file that Lucid's recursive migration inventory lists (`.ts` other than `.d.ts`, `.js`, `.mjs` or `.cjs`) and whose name without its extension ends `_create_request_receipts_table` counts as installed and is left unchanged.
 - Any entry ending `_create_request_receipts_table.ts` that is not a regular file stops configure with an error naming it, before anything is published: a directory, a broken link, and also a symbolic link that resolves to a regular migration file, which Lucid's inventory does not list. Replace it with a regular migration file or remove it, then rerun.
 - An installed file does not prove storage exists: include the publication directory in Lucid's configured migration paths or move the file there, then apply the migration; its down migration drops the receipts table and its replay history.
