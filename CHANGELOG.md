@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require Node.js 24.11.1 or later.
+
 ## 0.11.2 - 2026-12-17
 
 - Refresh receipt maintenance and recovery guidance. Improve declaration builds and internal boundaries, add PostgreSQL coverage for extended-year cutoffs, and align the development toolchain and suite verification.
