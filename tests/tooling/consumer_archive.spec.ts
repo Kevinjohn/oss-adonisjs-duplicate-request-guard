@@ -85,6 +85,7 @@ test.group('consumer candidate archive', (group) => {
   })
 
   test('rejects a non-absolute path and wrong archive metadata', async ({ assert }) => {
+    // A relative path fails the same input check as a missing digest, before any file access.
     process.env.SUITE_CANDIDATE_TARBALL = 'candidate.tgz'
     await assert.rejects(
       () => suppliedCandidateArchive('sample-package', '1.2.3'),

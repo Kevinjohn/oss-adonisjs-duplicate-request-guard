@@ -178,9 +178,9 @@ test.group('concurrent duplicates', () => {
       assert.equal(receipts[0].state, 'completed')
       assert.notInclude(JSON.stringify(receipts), 'first-proof')
       assert.notInclude(JSON.stringify(receipts), 'unused-proof')
-      assert.deepEqual(await client.from('proofs').orderBy('token').select('used'), [
-        { used: 1 },
-        { used: 0 },
+      assert.sameDeepMembers(await client.from('proofs').select('token', 'used'), [
+        { token: 'first-proof', used: 1 },
+        { token: 'unused-proof', used: 0 },
       ])
     })
   }
