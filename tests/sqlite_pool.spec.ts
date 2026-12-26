@@ -8,6 +8,9 @@ import { Database } from '@adonisjs/lucid/database'
 import { requestDeduplicator } from '../index.ts'
 import {
   addProof,
+  awaitWithDeadline,
+  errors,
+  makeSignal,
   createDatabase,
   makeOperationInput,
   makeNoteOperation,
@@ -118,29 +121,67 @@ test.group('SQLite writer lock', () => {
 })
 
 test.group('concurrent duplicates', () => {
-  test('on one connection: one runs, one replays', async ({ assert }) => {
-    const { client } = await createDatabase({ max: 1 })
-    const { operation, calls, hooks } = makeNoteOperation()
-    await addProof(client, 'p1')
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => (release = resolve))
-    let entered!: () => void
-    const inWork = new Promise<void>((resolve) => (entered = resolve))
-    hooks.beforeWork = async () => {
-      entered()
-      await gate
-    }
-    const body = { ...makeOperationInput(1), authorization: { proofToken: 'p1' } }
-    const first = requestDeduplicator.execute(client, operation, body)
-    await inWork
-    const second = requestDeduplicator.execute(client, operation, body)
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    release()
-    const outcomes = await Promise.all([first, second])
-    assert.deepEqual(
-      outcomes.map((o) => o.replayed),
-      [false, true]
-    )
-    assert.equal(calls.work, 1)
-  })
+  for (const payload of ['matching', 'different'] as const) {
+    test(`one writer serializes the same keys with a ${payload} payload`, async ({ assert }) => {
+      const { client } = await createDatabase({ max: 1 })
+      const { operation, calls, hooks } = makeNoteOperation()
+      await addProof(client, 'first-proof')
+      await addProof(client, 'unused-proof')
+      const inWork = makeSignal()
+      const release = makeSignal()
+      hooks.beforeWork = async () => {
+        inWork.fire()
+        await release.fired
+      }
+      const input = { ...makeOperationInput(1), authorization: { proofToken: 'first-proof' } }
+      const first = requestDeduplicator.execute(client, operation, input)
+      const queued = makeSignal()
+      const pool = client.getWriteClient().client.pool
+      const compete = async () => {
+        await awaitWithDeadline(Promise.race([inWork.fired, first]))
+        // The second transaction must request the single writer before the first can finish.
+        pool.on('acquireRequest', queued.fire)
+        try {
+          const second = requestDeduplicator.execute(client, operation, {
+            ...input,
+            payload: payload === 'matching' ? input.payload : { body: 'Private replacement' },
+            authorization: { proofToken: 'unused-proof' },
+          })
+          const settled = Promise.allSettled([second])
+          await awaitWithDeadline(queued.fired)
+          release.fire()
+          const [outcome] = await settled
+          if (payload === 'matching') {
+            assert.deepEqual(outcome, {
+              status: 'fulfilled',
+              value: { replayed: true, result: { noteId: 1 } },
+            })
+          } else {
+            if (outcome.status !== 'rejected') throw new Error('Expected a conflicting payload')
+            assert.instanceOf(outcome.reason, errors.E_DUPLICATE_REQUEST_CONFLICT)
+            assert.equal(outcome.reason.code, 'E_DUPLICATE_REQUEST_CONFLICT')
+            assert.equal(outcome.reason.status, 409)
+          }
+        } finally {
+          pool.removeListener('acquireRequest', queued.fire)
+          release.fire()
+        }
+      }
+      const [created] = await Promise.all([first, compete()])
+      assert.deepEqual(created, { replayed: false, result: { noteId: 1 } })
+      assert.equal(calls.work, 1)
+      assert.equal(calls.replay, payload === 'matching' ? 1 : 0)
+      assert.equal(calls.parse, 1)
+      assert.deepEqual(await client.from('notes').select('body'), [{ body: input.payload.body }])
+      const receipts = await listReceipts(client)
+      assert.lengthOf(receipts, 1)
+      assert.equal(receipts[0].state, 'completed')
+      assert.notInclude(JSON.stringify(receipts), 'first-proof')
+      assert.notInclude(JSON.stringify(receipts), 'unused-proof')
+      assert.sameDeepMembers(await client.from('proofs').select('token', 'used'), [
+        { token: 'first-proof', used: 1 },
+        { token: 'unused-proof', used: 0 },
+      ])
+    })
+  }
 })

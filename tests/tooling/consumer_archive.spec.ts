@@ -73,7 +73,10 @@ test.group('consumer candidate archive', (group) => {
 
   test('rejects an incomplete environment pair and mismatched bytes', async ({ assert }) => {
     delete process.env.SUITE_CANDIDATE_SHA256
-    await assert.rejects(() => suppliedCandidateArchive('sample-package', '1.2.3'))
+    await assert.rejects(
+      () => suppliedCandidateArchive('sample-package', '1.2.3'),
+      /SUITE_CANDIDATE_TARBALL and SUITE_CANDIDATE_SHA256 must be supplied together/
+    )
     process.env.SUITE_CANDIDATE_SHA256 = '0'.repeat(64)
     await assert.rejects(
       () => suppliedCandidateArchive('sample-package', '1.2.3'),
@@ -82,8 +85,12 @@ test.group('consumer candidate archive', (group) => {
   })
 
   test('rejects a non-absolute path and wrong archive metadata', async ({ assert }) => {
+    // A relative path fails the same input check as a missing digest, before any file access.
     process.env.SUITE_CANDIDATE_TARBALL = 'candidate.tgz'
-    await assert.rejects(() => suppliedCandidateArchive('sample-package', '1.2.3'))
+    await assert.rejects(
+      () => suppliedCandidateArchive('sample-package', '1.2.3'),
+      /SUITE_CANDIDATE_TARBALL and SUITE_CANDIDATE_SHA256 must be supplied together/
+    )
     process.env.SUITE_CANDIDATE_TARBALL = archive
     await assert.rejects(
       () => suppliedCandidateArchive('other-package', '1.2.3'),

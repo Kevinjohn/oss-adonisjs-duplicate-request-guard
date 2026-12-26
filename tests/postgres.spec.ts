@@ -1369,7 +1369,13 @@ if (postgresEnabled) {
       assert.equal(await countRows(client, 'notes'), 0)
     })
 
-    for (const race of ['replay', 'request key', 'command ID', 'rolled back winner'] as const) {
+    for (const race of [
+      'replay',
+      'payload',
+      'request key',
+      'command ID',
+      'rolled back winner',
+    ] as const) {
       test(`serializes competing connections by ${race}`, async ({ assert }) => {
         const { client } = await createPostgresDatabase()
         const waitInWork = makeSignal()
@@ -1386,6 +1392,7 @@ if (postgresEnabled) {
         const input = makeOperationInput(1)
         const competing = {
           ...input,
+          payload: race === 'payload' ? { body: 'Private replacement' } : input.payload,
           requestIdentity: {
             commandId: race === 'request key' ? 'other-command' : input.requestIdentity.commandId,
             requestKey: race === 'command ID' ? 'other-request' : input.requestIdentity.requestKey,
@@ -1418,12 +1425,17 @@ if (postgresEnabled) {
           }
           assert.isTrue(blocked)
           waitInWork.fire()
-          assert.propertyVal(await first, 'replayed', false)
-          if (race === 'rolled back winner') await firstOwner.rollback()
-          else await firstOwner.commit()
-          const [outcome] = await second
-          if (race === 'request key' || race === 'command ID') {
+          const [, [outcome]] = await Promise.all([
+            first.then(async (result) => {
+              assert.propertyVal(result, 'replayed', false)
+              if (race === 'rolled back winner') await firstOwner.rollback()
+              else await firstOwner.commit()
+            }),
+            second,
+          ])
+          if (race === 'request key' || race === 'command ID' || race === 'payload') {
             assert.equal(readOutcomeCode(outcome), 'E_DUPLICATE_REQUEST_CONFLICT')
+            assert.equal(outcome.status === 'rejected' && outcome.reason.status, 409)
           } else {
             assert.deepEqual(outcome, {
               status: 'fulfilled',
@@ -1431,8 +1443,14 @@ if (postgresEnabled) {
             })
           }
           await secondOwner.commit()
-          assert.equal(await countRows(client, 'notes'), 1)
-          assert.equal(await countRows(client, 'request_receipts'), 1)
+          const [notes, receipts] = await Promise.all([
+            client.from('notes').select('body'),
+            client.from('request_receipts').select('state', 'result'),
+          ])
+          assert.deepEqual(notes, [{ body: input.payload.body }])
+          assert.lengthOf(receipts, 1)
+          assert.equal(receipts[0].state, 'completed')
+          assert.deepEqual(JSON.parse(receipts[0].result), input.payload)
         } finally {
           waitInWork.fire()
           await Promise.allSettled([first])

@@ -556,14 +556,18 @@ test('PostgreSQL watcher handles failed identity probes and driver errors', asyn
   )
 
   const unexpected = makeWatcherHarness()
+  const denied = Object.assign(new Error('permission denied'), { code: '42501' })
   const badTrx = {
     rawQuery: async () => {
-      throw Object.assign(new Error('permission denied'), { code: '42501' })
+      throw denied
     },
   } as unknown as TransactionClientContract
   const probe = unexpected.query('SAVEPOINT probe')
   unexpected.queries.emit('query', probe)
-  await assert.rejects(() => unexpected.watcher.verifyTransaction(badTrx, unexpected.connection))
+  const failure = await unexpected.watcher
+    .verifyTransaction(badTrx, unexpected.connection)
+    .catch((error: unknown) => error)
+  assert.strictEqual(failure, denied)
 })
 
 test('protocol completion distinguishes failed batches with executed and skipped boundaries', async ({

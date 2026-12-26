@@ -52,11 +52,17 @@ test.group('execute: reserve, complete, replay', () => {
       ...makeOperationInput(1),
       authorization: { proofToken: 'p1' },
     })
+    const receipts = await listReceipts(client)
+    const notes = await client.from('notes')
     await client.from('memberships').where('user_id', 'alice').update({ role: 'viewer' })
-    await assert.rejects(
-      () => requestDeduplicator.execute(client, operation, makeOperationInput(1)),
-      'replay'
-    )
+    const denied = await requestDeduplicator
+      .execute(client, operation, makeOperationInput(1))
+      .catch((error: unknown) => error)
+    assert.instanceOf(denied, DeniedException)
+    assert.propertyVal(denied, 'reason', 'replay')
+    assert.notProperty(denied, 'result')
+    assert.deepEqual(await listReceipts(client), receipts)
+    assert.deepEqual(await client.from('notes'), notes)
   })
 
   test('access is checked before reservation', async ({ assert }) => {
