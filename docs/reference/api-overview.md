@@ -13,5 +13,5 @@ on the documentation site.
 
 From the repository root with Node.js 24 (24.11.1 or later) and the pinned pnpm version, install the documentation
 tools with `pnpm install --frozen-lockfile`. Run `pnpm docs:dev` for a local preview or
-`pnpm docs:build` for the static site. Both commands generate the TypeDoc pages. Open **API** in
-the site navigation to browse them at `/reference/api/` under the site's base path.
+`pnpm docs:build` for the static site. Both commands generate the TypeDoc pages. Open **Generated API** in
+the sidebar to browse them at `/reference/api/` under the site's base path.

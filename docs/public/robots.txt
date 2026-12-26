@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://kevinjohn.github.io/oss-adonisjs-duplicate-request-guard/sitemap.xml

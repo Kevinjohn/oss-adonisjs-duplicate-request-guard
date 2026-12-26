@@ -1,0 +1,12 @@
+---
+import Default from '@astrojs/starlight/components/Footer.astro'
+import { publicUrl, repository } from './site.mjs'
+
+const page = publicUrl(Astro.locals.starlightRoute.entry)
+const feedback = new URL(repository + '/issues/new')
+feedback.searchParams.set('template', 'documentation.yml')
+feedback.searchParams.set('page', page)
+---
+
+<Default />
+<p><a href={feedback} target="_blank" rel="noopener">Report a problem with this page</a></p>

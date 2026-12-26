@@ -2,3 +2,5 @@ build/
 coverage/
 pnpm-lock.yaml
 *.tgz
+docs/dist/
+docs/.astro/

@@ -61,12 +61,13 @@ Run the repository scripts, not the bare tools. They carry the flags used by CI.
 Use Node.js 24 (24.11.1 or later) and the pinned pnpm version, then run `pnpm install --frozen-lockfile` from the
 repository root.
 
-| Script            | What it does                                                                                      |
-| ----------------- | ------------------------------------------------------------------------------------------------- |
-| `pnpm docs:check` | Checks local Markdown links, heading anchors and marked source examples directly in the checkout. |
-| `pnpm docs:api`   | Generates TypeDoc Markdown under `docs/reference/api/`.                                           |
-| `pnpm docs:dev`   | Generates the API pages and starts the VitePress preview.                                         |
-| `pnpm docs:build` | Generates the API pages and builds the site into `docs/.vitepress/dist/`.                         |
+| Script              | What it does                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------- |
+| `pnpm docs:check`   | Checks local Markdown links, heading anchors and marked source examples directly in the checkout. |
+| `pnpm docs:api`     | Generates TypeDoc Markdown under `docs/reference/api/`.                                           |
+| `pnpm docs:dev`     | Generates the API pages and starts the Astro development server.                                  |
+| `pnpm docs:build`   | Generates the API pages and builds the site into `docs/dist/`.                                    |
+| `pnpm docs:preview` | Serves the built site locally with search enabled.                                                |
 
 Run `pnpm docs:check` immediately after installation. The other documentation commands generate API
 output from source and do not require a package build. Keep generated pages out of Git and link
@@ -79,7 +80,7 @@ reports the site build as skipped.
 The docs workflow builds and uploads the site on pull requests. It deploys to GitHub Pages after
 successful builds from pushes to `main` and manual runs on `main`. For the first deployment, set
 the repository's **Settings → Pages → Source** to **GitHub Actions**. The build artifact is rooted
-at `docs/.vitepress/dist/` and served under `/oss-adonisjs-duplicate-request-guard/`.
+at `docs/dist/` and served under `/oss-adonisjs-duplicate-request-guard/`.
 
 ## PostgreSQL integration tests
 
