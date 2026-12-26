@@ -5,7 +5,7 @@
 [![Node.js 24.11.1+](https://img.shields.io/badge/node-%3E%3D24.11.1-339933)](package.json)
 [![AdonisJS 7](https://img.shields.io/badge/AdonisJS-7-5a45ff)](https://adonisjs.com)
 
-> Pre-release (`0.11.3`). Package name: `@kevinjohn/adonisjs-request-deduplication`. Installed from
+> Pre-release (`0.11.4`). Package name: `@kevinjohn/adonisjs-request-deduplication`. Installed from
 > GitHub releases; not published to npm.
 
 Transactional request deduplication (idempotency) for AdonisJS 7 and Lucid 22 on SQLite and PostgreSQL: run a
@@ -39,13 +39,13 @@ application writes, so failed work leaves no receipt behind and retries run clea
 ## Install
 
 Requires Node.js 24.11.1+, AdonisJS 7 and Lucid 22. Use `better-sqlite3` with `pool.max: 1`, or
-`pg` with PostgreSQL 16 and standard pooling. The commands below install v0.11.3. Ace configure
+`pg` with PostgreSQL 16 and standard pooling. The commands below install v0.11.4. Ace configure
 requires `@adonisjs/assembler ^8.0.0`
 as a host dev dependency
-([0.11.3 release notes](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/tag/v0.11.3)):
+([0.11.4 release notes](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/tag/v0.11.4)):
 
 ```sh
-pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.11.3/kevinjohn-adonisjs-request-deduplication-0.11.3.tgz
+pnpm add https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/releases/download/v0.11.4/kevinjohn-adonisjs-request-deduplication-0.11.4.tgz
 node ace configure @kevinjohn/adonisjs-request-deduplication
 ```
 
