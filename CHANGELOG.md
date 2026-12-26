@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.11.4 - 2026-12-26
+
+- Extend the tests for replay and conflict outcomes under SQLite and PostgreSQL contention. The published code is unchanged.
+
 ## 0.11.3 - 2026-12-24
 
 - Require Node.js 24.11.1 or later.
