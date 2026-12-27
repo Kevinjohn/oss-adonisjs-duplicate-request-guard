@@ -204,7 +204,7 @@ test('deleted Markdown and TypeDoc inputs still select documentation checks', ({
 test('documentation tooling inputs select documentation checks', ({ assert }) => {
   for (const path of [
     'docs/public/example.png',
-    'docs/.vitepress/navigation.ts',
+    'docs/src/sidebar.mjs',
     'bin/docs_check.ts',
     'index.ts',
     'configure.ts',

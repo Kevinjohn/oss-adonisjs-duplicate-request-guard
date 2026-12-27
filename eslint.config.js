@@ -9,8 +9,8 @@ export default [
       'tests/fixtures/**',
       'stubs/**',
       '.claude/**',
-      'docs/.vitepress/cache/**',
-      'docs/.vitepress/dist/**',
+      'docs/.astro/**',
+      'docs/dist/**',
     ],
   }),
   {

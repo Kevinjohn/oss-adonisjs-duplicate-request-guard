@@ -12,7 +12,7 @@ Transactional request deduplication (idempotency) for AdonisJS 7 and Lucid 22 on
 mutating request once, and replay the result under the operation's visibility policy when a
 double-click or network retry sends the same request again.
 
-[Documentation site](https://kevinjohn.github.io/oss-adonisjs-duplicate-request-guard/) ·
+[Searchable documentation](https://kevinjohn.github.io/oss-adonisjs-duplicate-request-guard/) ·
 [Documentation on GitHub](https://github.com/Kevinjohn/oss-adonisjs-duplicate-request-guard/blob/main/docs/README.md)
 
 Most idempotency middleware stores keys in Redis or a separate table outside the database
