@@ -1,3 +1,5 @@
+autoInstallPeers: false
+
 allowBuilds:
   '@swc/core': true
   better-sqlite3: true
