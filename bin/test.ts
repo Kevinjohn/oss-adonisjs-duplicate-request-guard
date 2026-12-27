@@ -12,9 +12,16 @@ configure({
   // Japa exits 0 when its filters select nothing; a gate that ran no tests checked nothing.
   teardown: [
     (runner) => {
-      if (runner.getSummary().aggregates.total > 0) return
-      console.error('No tests executed: check the --files, --tests and --groups filters')
-      process.exitCode = 1
+      const { passed, failed, regression, skipped, todo } = runner.getSummary().aggregates
+      const executed = passed + failed + regression
+      if (executed === 0) {
+        console.error('No tests executed: check the --files, --tests and --groups filters')
+        process.exitCode = 1
+      }
+      if (skipped > 0 || todo > 0) {
+        console.error(`Unexpected test results: ${skipped} skipped, ${todo} todo`)
+        process.exitCode = 1
+      }
     },
   ],
 })
