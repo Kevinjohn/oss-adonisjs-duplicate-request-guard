@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.6 - 2026-12-31
+
+### Changed
+
+- Clarify how to verify request receipts and replay behavior in a consuming application.
+
 ## 0.11.5 - 2026-12-27
 
 - Move the guides and generated API reference to Astro Starlight. The documentation build checks
