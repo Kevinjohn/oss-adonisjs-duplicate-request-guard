@@ -57,10 +57,10 @@ test.group('Error responses', () => {
   }) => {
     const cause = new Error('arbitration')
     const options = { cause, code: 'E_OTHER', status: 200 }
-    const error = new errors.E_RECEIPT_RETRY(undefined, options)
+    const error = new errors.E_RECEIPT_RETRY('Retry later', options)
     assert.equal(error.code, 'E_RECEIPT_RETRY')
     assert.equal(error.status, 409)
-    assert.equal(error.message, errors.E_RECEIPT_RETRY.message)
+    assert.equal(error.message, 'Retry later')
     assert.strictEqual(error.cause, cause)
   })
 

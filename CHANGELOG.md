@@ -11,6 +11,8 @@
   in your HTTP exception handler to render a page.
 - `E_DUPLICATE_REQUEST_IN_PROGRESS` reads "A matching command is still pending", and the refusal of
   U+0000 in a `commandId` or `requestKey` no longer names the database.
+- **Breaking:** the `E_RECEIPT_RETRY` constructor takes a message and a `cause`, and no longer a
+  `code` or `status`.
 
 ## 0.11.6 - 2026-12-31
 
