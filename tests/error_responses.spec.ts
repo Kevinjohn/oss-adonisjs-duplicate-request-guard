@@ -59,6 +59,18 @@ test.group('Error responses', () => {
     })
   })
 
+  test('E_RECEIPT_RETRY keeps its code, status and message when a caller passes options', ({
+    assert,
+  }) => {
+    const error = Reflect.construct(errors.E_RECEIPT_RETRY, [
+      'another message',
+      { code: 'E_OTHER', status: 200 },
+    ]) as InstanceType<typeof errors.E_RECEIPT_RETRY>
+    assert.equal(error.code, 'E_RECEIPT_RETRY')
+    assert.equal(error.status, 409)
+    assert.equal(error.message, errors.E_RECEIPT_RETRY.message)
+  })
+
   test('leaves host and storage faults to the application exception handler', ({ assert }) => {
     for (const error of [
       new errors.E_INVALID_COMMAND_RESULT(),

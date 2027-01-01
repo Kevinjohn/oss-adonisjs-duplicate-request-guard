@@ -140,6 +140,10 @@ export class ReceiptRetryException extends CommandRefusedException {
   static code = 'E_RECEIPT_RETRY'
   static status = 409
   static message = 'Receipt changed during reservation; retry the command with the same identity'
+
+  constructor() {
+    super()
+  }
 }
 
 /** Retry the same request identity after PostgreSQL receipt arbitration cannot settle. */
