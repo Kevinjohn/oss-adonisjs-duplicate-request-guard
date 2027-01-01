@@ -142,8 +142,8 @@ export class ReceiptRetryException extends CommandRefusedException {
   static status = 409
   static message = 'Receipt changed during reservation; retry the command with the same identity'
 
-  constructor() {
-    super()
+  constructor(message?: string, options?: { cause?: unknown }) {
+    super(message, { cause: options?.cause })
   }
 }
 

@@ -10,7 +10,7 @@
   pages. The message is translated under `errors.<code>` when `ctx.i18n` exists. Catch the exception
   in your HTTP exception handler to render a page.
 - `E_DUPLICATE_REQUEST_IN_PROGRESS` reads "A matching command is still pending", and the refusal of
-  U+0000 in an identity field no longer names the database.
+  U+0000 in a `commandId` or `requestKey` no longer names the database.
 
 ## 0.11.6 - 2026-12-31
 
