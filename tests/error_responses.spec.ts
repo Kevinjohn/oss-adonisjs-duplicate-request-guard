@@ -16,7 +16,7 @@ test.group('Error responses', () => {
         error: new errors.E_DUPLICATE_REQUEST_IN_PROGRESS(),
         code: 'E_DUPLICATE_REQUEST_IN_PROGRESS',
         status: 409,
-        message: 'Command is in progress in this transaction',
+        message: 'A matching command is still pending',
       },
       {
         error: new errors.E_RECEIPT_RETRY(),
@@ -33,31 +33,24 @@ test.group('Error responses', () => {
     ])
     .run(async ({ assert }, { error, code, status, message }) => {
       const ctx = new HttpContextFactory().create()
+      ctx.response.type('html')
       await new ExceptionHandler().handle(error, ctx)
       assert.equal(ctx.response.getStatus(), status)
       assert.equal(ctx.response.getHeader('cache-control'), 'no-store')
+      assert.equal(ctx.response.getHeader('content-type'), 'application/json; charset=utf-8')
       assert.deepEqual(ctx.response.getBody(), { errors: [{ code, message }] })
-    })
 
-  test('translates through ctx.i18n with the English fallback', async ({ assert }) => {
-    const seen: unknown[] = []
-    const ctx = Object.assign(new HttpContextFactory().create(), {
-      i18n: {
-        t(...args: unknown[]) {
-          seen.push(args)
-          return 'Commande déjà utilisée.'
+      const translated = Object.assign(new HttpContextFactory().create(), {
+        i18n: {
+          t: (key: string, data: object, fallback: string) =>
+            [key, JSON.stringify(data), fallback].join('|'),
         },
-      },
+      })
+      await new ExceptionHandler().handle(error, translated)
+      assert.deepEqual(translated.response.getBody(), {
+        errors: [{ code, message: `errors.${code}|{}|${message}` }],
+      })
     })
-    const error = new errors.E_DUPLICATE_REQUEST_CONFLICT()
-    await error.handle(error, ctx)
-    assert.deepEqual(seen, [
-      ['errors.E_DUPLICATE_REQUEST_CONFLICT', {}, 'Command identity already used'],
-    ])
-    assert.deepEqual(ctx.response.getBody(), {
-      errors: [{ code: 'E_DUPLICATE_REQUEST_CONFLICT', message: 'Commande déjà utilisée.' }],
-    })
-  })
 
   test('E_RECEIPT_RETRY keeps its code, status and message when a caller passes options', ({
     assert,
@@ -72,12 +65,9 @@ test.group('Error responses', () => {
   })
 
   test('leaves host and storage faults to the application exception handler', ({ assert }) => {
-    for (const error of [
-      new errors.E_INVALID_COMMAND_RESULT(),
-      new errors.E_CONCURRENT_OPERATION(),
-      new errors.E_RECEIPT_SCHEMA(),
-      new errors.E_TRANSACTION_LOST(),
-    ])
-      assert.notProperty(error, 'handle', error.code)
+    for (const [code, ErrorType] of Object.entries(errors)) {
+      if (!code.startsWith('E_') || ErrorType.status !== 500) continue
+      assert.notProperty(ErrorType.prototype, 'handle', code)
+    }
   })
 })

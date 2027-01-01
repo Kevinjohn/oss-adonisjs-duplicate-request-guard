@@ -18,6 +18,7 @@ class CommandRefusedException extends Exception {
     ctx.response
       .status(error.status)
       .header('Cache-Control', 'no-store')
+      .type('json')
       .json({ errors: [{ code: error.code, message }] })
   }
 }
@@ -47,7 +48,7 @@ export class DuplicateRequestConflictException extends CommandRefusedException {
 export class DuplicateRequestInProgressException extends CommandRefusedException {
   static code = 'E_DUPLICATE_REQUEST_IN_PROGRESS'
   static status = 409
-  static message = 'Command is in progress in this transaction'
+  static message = 'A matching command is still pending'
 
   constructor() {
     super()

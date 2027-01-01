@@ -114,7 +114,7 @@ function assertIdentity(maxBytes: number, ...identity: unknown[]) {
 /** PostgreSQL's text protocol rejects U+0000 before a value can reach the receipt table. */
 function assertPostgresIdentity(commandId: string, requestKey: string, scopeId: string) {
   if (commandId.includes('\0') || requestKey.includes('\0')) {
-    throw new E_INVALID_COMMAND_VALUE('Command identity fields cannot contain U+0000 on PostgreSQL')
+    throw new E_INVALID_COMMAND_VALUE('Command identity fields cannot contain U+0000')
   }
   if (scopeId.includes('\0')) {
     throw new InvalidArgumentsException(
