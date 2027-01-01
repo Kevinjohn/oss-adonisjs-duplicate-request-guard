@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Breaking:** `E_DUPLICATE_REQUEST_CONFLICT`, `E_DUPLICATE_REQUEST_IN_PROGRESS`, `E_RECEIPT_RETRY`
+  and `E_INVALID_COMMAND_VALUE` answer `{ errors: [{ code, message }] }` with
+  `Cache-Control: no-store`. They no longer use the application's content negotiation and status
+  pages. The message is translated under `errors.<code>` when `ctx.i18n` exists. Catch the exception
+  in your HTTP exception handler to render a page.
+
 ## 0.11.6 - 2026-12-31
 
 ### Changed

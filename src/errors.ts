@@ -1,10 +1,32 @@
 import { Exception } from '@adonisjs/core/exceptions'
+import type { HttpContext } from '@adonisjs/core/http'
+
+/** The slice of `@adonisjs/i18n`'s translator the error handler uses. */
+interface Translator {
+  t(key: string, data: Record<string, unknown>, fallback: string): string
+}
+
+/** Shared HTTP response for the refusals a client can act on. */
+class CommandRefusedException extends Exception {
+  /**
+   * Sends the exception's status, `Cache-Control: no-store` and `{ errors: [{ code, message }] }`.
+   * The message is `ctx.i18n.t('errors.<code>', {}, <English>)` when `ctx.i18n` exists.
+   */
+  async handle(error: this, ctx: HttpContext): Promise<void> {
+    const i18n = (ctx as { i18n?: Translator }).i18n
+    const message = i18n ? i18n.t(`errors.${error.code}`, {}, error.message) : error.message
+    ctx.response
+      .status(error.status)
+      .header('Cache-Control', 'no-store')
+      .json({ errors: [{ code: error.code, message }] })
+  }
+}
 
 /**
  * The command id or request key was already used in this actor's operation with a different
  * pairing, scope or payload. Another actor or operation is a separate namespace and never conflicts.
  */
-export class DuplicateRequestConflictException extends Exception {
+export class DuplicateRequestConflictException extends CommandRefusedException {
   static code = 'E_DUPLICATE_REQUEST_CONFLICT'
   static status = 409
   static message = 'Command identity already used'
@@ -22,7 +44,7 @@ export class DuplicateRequestConflictException extends Exception {
  * finished. Such an orphaned receipt answers 409 until `requestDeduplicator.recoverPendingReceipt`
  * removes it.
  */
-export class DuplicateRequestInProgressException extends Exception {
+export class DuplicateRequestInProgressException extends CommandRefusedException {
   static code = 'E_DUPLICATE_REQUEST_IN_PROGRESS'
   static status = 409
   static message = 'Command is in progress in this transaction'
@@ -40,7 +62,7 @@ const PLAIN_JSON =
  * `requestKey` is not well-formed text within `maxIdentityBytes`. A host-supplied `actorId`,
  * `scopeId` or operation name that fails the same checks throws `InvalidArgumentsException` (500).
  */
-export class InvalidCommandValueException extends Exception {
+export class InvalidCommandValueException extends CommandRefusedException {
   static code = 'E_INVALID_COMMAND_VALUE'
   static status = 400
   constructor(message = `Command payload must be ${PLAIN_JSON}`) {
@@ -114,7 +136,7 @@ export class ReceiptSchemaException extends Exception {
 }
 
 /** Receipt arbitration lost its matching row to concurrent maintenance or a new reservation. */
-export class ReceiptRetryException extends Exception {
+export class ReceiptRetryException extends CommandRefusedException {
   static code = 'E_RECEIPT_RETRY'
   static status = 409
   static message = 'Receipt changed during reservation; retry the command with the same identity'
