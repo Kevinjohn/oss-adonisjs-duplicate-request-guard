@@ -336,6 +336,10 @@ test.group('PostgreSQL driver contract without a server', () => {
         }),
       ])
       assert.equal(readOutcomeCode(outcome[0]), 'E_INVALID_COMMAND_VALUE')
+      assert.equal(
+        outcome[0].status === 'rejected' && outcome[0].reason.message,
+        'Command identity fields cannot contain U+0000'
+      )
     }
     const scope = await Promise.allSettled([
       guard.execute(client, guarded, { ...makeOperationInput(3), scopeId: 'bad\0scope' }),

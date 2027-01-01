@@ -224,6 +224,11 @@ The `errors` namespace also includes `E_RECEIPT_CORRUPT` (500) when a matching s
 has an unknown lifecycle state and `E_INVALID_OPERATION_FRAME_TRANSITION` (500) for an internal
 operation lifecycle error.
 
+The 400 and 409 exceptions answer with their status, `Cache-Control: no-store` and
+`{ errors: [{ code, message }] }`. When `ctx.i18n` exists, the message is translated under
+`errors.<code>`. The 500 exceptions go to your HTTP exception handler, which can also catch the
+others to render its own response.
+
 `E_RECEIPT_NOT_PENDING` reports “Command could not be completed”. Set
 `NODE_DEBUG=request-deduplication:receipts` to log whether completion matched zero or multiple
 pending receipts. The diagnostic uses `updatedRowCount: 2` for any count above one.

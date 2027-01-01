@@ -22,6 +22,11 @@ are available through its `errors` namespace. For example, `E_DUPLICATE_REQUEST_
 | `InvalidArgumentsException` (500)            | Host-supplied identity/limits/policy are invalid, or a method receives the wrong client kind.                                       |
 | `RuntimeException`                           | The connection uses an unsupported dialect or pool configuration.                                                                   |
 
+The 400 and 409 exceptions answer with their status, `Cache-Control: no-store` and
+`{ errors: [{ code, message }] }`. When `ctx.i18n` exists, the message is translated under
+`errors.<code>`. The 500 exceptions go to your HTTP exception handler, which can also catch the
+others to render its own response.
+
 `E_RECEIPT_NOT_PENDING` reports “Command could not be completed”. Set
 `NODE_DEBUG=request-deduplication:receipts` to log whether completion matched zero or multiple
 pending rows. For a count above one, the diagnostic reports `updatedRowCount: 2`.
