@@ -10,8 +10,8 @@ overrides:
   astro>svgo: '-'
   # Temporary paired override until test-exclude > 8.0.0 adopts glob 15 + minimatch 11 (Kevinjohn/oss-adonisjs-repos#11).
   # glob@13 inspects Minimatch#set with `instanceof RegExp` (broken under minimatch@11), so
-  # test-exclude>glob must move to ^15.0.0 alongside minimatch >= 11.0.8 (GHSA-g3hv-75wg-m249,
-  # GHSA-c859-jr93-m5j4).
+  # test-exclude>glob must move to glob 15 with it. Each floor is the first release without known
+  # advisories (2 January 2027).
   test-exclude>glob: ^15.0.14
   minimatch@>=7.0.0 <11.0.25: ^11.0.25
 
